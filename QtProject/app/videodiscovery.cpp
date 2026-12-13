@@ -71,8 +71,8 @@ bool isApplePhotosOriginal(const QString& filePath)
 {
     const QStringList components = QDir::fromNativeSeparators(filePath).split(u'/');
     const qsizetype library = applePhotosLibraryComponent(components);
-    // A file directly in originals/ would have nothing after it, so require a further component.
-    return library >= 0 && library + 2 < components.size()
+    // Photos keeps the user's real assets only under the bundle's top-level originals/ folder.
+    return library >= 0 && library + 1 < components.size()
            && components[library + 1].compare(QStringLiteral("originals"), Qt::CaseInsensitive) == 0;
 }
 

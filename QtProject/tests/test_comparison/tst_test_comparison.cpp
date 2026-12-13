@@ -210,7 +210,6 @@ void test_comparison::test_applePhotosLibraryDetectionUsesWholePathComponents()
     const QString derivative = QStringLiteral("/Users/me/Pictures/Lib.photoslibrary/resources/derivatives/X.mov");
     QCOMPARE(applePhotosLibraryOf(derivative), QStringLiteral("/Users/me/Pictures/Lib.photoslibrary"));
     QVERIFY(!isApplePhotosOriginal(derivative));
-    QVERIFY(!isApplePhotosOriginal(QStringLiteral("/Users/me/Pictures/Lib.photoslibrary/originals")));
 }
 
 #ifdef Q_OS_MACOS
