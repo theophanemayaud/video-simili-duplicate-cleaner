@@ -758,7 +758,7 @@ void MainWindow::on_actionRestore_simple_skip_of_error_videos_triggered()
 void MainWindow::moveErrorVideoToSelectedFolder(const QString& filePathName)
 {
 #ifdef Q_OS_MACOS
-    if (filePathName.contains(".photoslibrary")) {
+    if (!applePhotosLibraryOf(filePathName).isEmpty()) {
         addStatusMessage(
             QString("Skipped moving Apple Photos Library error video %1").arg(QDir::toNativeSeparators(filePathName)));
         return;

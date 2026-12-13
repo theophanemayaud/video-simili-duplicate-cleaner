@@ -89,8 +89,13 @@ char* Obj_C::obj_C_addMediaToAlbum(char* albumName, char* mediaId)
     NSString* objAlbumName = [NSString stringWithUTF8String:albumName];
     NSString* mediaIdS = [NSString stringWithUTF8String:mediaId];
 
+    // An empty selection is reported apart from other failures: adding it would otherwise fail with the opaque
+    // "Can't add the provided media items to the album" (error 6), and the caller must know the file belongs to a
+    // library other than the one open in Photos, typically a copy on an external disk or NAS.
     NSString* source = [NSString stringWithFormat:@"tell application \"Photos\"\n"
                                                   @"    set selMedia to (get media items whose id contains \"%@\")\n"
+                                                  @"    if (count of selMedia) is 0 then return \""
+                                                  OBJ_C_NOT_IN_OPEN_LIBRARY_STRING "\"\n"
                                                   @"    if not (album \"Trash from %@\" exists) then\n"
                                                   @"        make new album named \"Trash from %@\"\n"
                                                   @"    end if\n"
@@ -105,6 +110,8 @@ char* Obj_C::obj_C_addMediaToAlbum(char* albumName, char* mediaId)
 
     NSString* returnString = @OBJ_C_SUCCESS_STRING;
     if (resultDesc) { // was successful
+        if ([[resultDesc stringValue] isEqualToString:@OBJ_C_NOT_IN_OPEN_LIBRARY_STRING])
+            returnString = @OBJ_C_NOT_IN_OPEN_LIBRARY_STRING;
         return (char*)[returnString UTF8String];
     }
     else {

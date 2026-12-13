@@ -1,4 +1,9 @@
+#include <QApplication>
 #include <QCoreApplication>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
 #include <cmath>
@@ -11,6 +16,9 @@
 #include "../../app/comparison/internal/ssim.h"
 #include "../../app/comparison/internal/videopairmatcher.h"
 #include "../../app/comparison/internal/videopairspace.h"
+#include "../../app/comparison/ui_comparison.h"
+#include "../../app/db.h"
+#include "../../app/videodiscovery.h"
 #include "../../app/videometadata.h"
 
 class CacheModeRestore
@@ -38,9 +46,12 @@ class test_comparison : public QObject
 
     void test_videoToDelete_OnlyTimeDiffs();
     void test_videoToDelete_RotatedCopyComparesSwappedResolution();
+    void test_applePhotosLibraryDetectionUsesWholePathComponents();
 #ifdef Q_OS_MACOS
     void test_applePhotosNameLookupIsSynchronousAndSessionOnly();
     void test_applePhotosNameLookupReportsRefusedAccess();
+    void test_deletingFromLibraryNotOpenInPhotosKeepsFile();
+    void test_failedApplePhotosAlbumAddKeepsVideo();
 #endif
     void test_videoPairSpaceRoundTrip();
     void test_videoPairMatcherUsesConfigSnapshot();
@@ -174,7 +185,161 @@ void test_comparison::test_videoToDelete_RotatedCopyComparesSwappedResolution()
     QVERIFY(autoDelConf.videoToDelete(&meta1, &meta2, trashLater, FingerprintRotation::clockwise90) == nullptr);
 }
 
+void test_comparison::test_applePhotosLibraryDetectionUsesWholePathComponents()
+{
+    // A library copied to a NAS or external drive is still a library: its bundle is recognised wherever it lives.
+    const QString nasOriginal = QStringLiteral(
+        "/Volumes/home/Backup/Photos Library.photoslibrary/originals/0/0A1B2C3D-1111-2222-3333-444455556666.mov");
+    QCOMPARE(applePhotosLibraryOf(nasOriginal), QStringLiteral("/Volumes/home/Backup/Photos Library.photoslibrary"));
+    QVERIFY(isApplePhotosOriginal(nasOriginal));
+
+    // Renamed extensions are still protected.
+    QVERIFY(isApplePhotosOriginal(QStringLiteral("/Volumes/Ext/Old.PhotosLibrary/Originals/A/X.mov")));
+
+    // Folders that only mention the extension are ordinary folders, so their videos are deleted like any other.
+    for (const QString& ordinary :
+         {QStringLiteral("/Volumes/home/photoslibrary/originals/A/X.mov"),
+          QStringLiteral("/Volumes/home/Photos.photoslibrary-backup/originals/A/X.mov"),
+          QStringLiteral("/Volumes/home/Photos.photoslibrary.old/originals/A/X.mov"),
+          QStringLiteral("/Volumes/home/my.photoslibraryfiles/X.mov")}) {
+        QVERIFY2(applePhotosLibraryOf(ordinary).isEmpty(), qPrintable(ordinary));
+        QVERIFY2(!isApplePhotosOriginal(ordinary), qPrintable(ordinary));
+    }
+
+    // Anything outside originals/ is a derivative Photos regenerates.
+    const QString derivative = QStringLiteral("/Users/me/Pictures/Lib.photoslibrary/resources/derivatives/X.mov");
+    QCOMPARE(applePhotosLibraryOf(derivative), QStringLiteral("/Users/me/Pictures/Lib.photoslibrary"));
+    QVERIFY(!isApplePhotosOriginal(derivative));
+    QVERIFY(!isApplePhotosOriginal(QStringLiteral("/Users/me/Pictures/Lib.photoslibrary/originals")));
+}
+
 #ifdef Q_OS_MACOS
+namespace
+{
+QString createFileAt(const QString& path)
+{
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return {};
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write("video bytes") < 0)
+        return {};
+    return path;
+}
+
+// Clicks the button `choose` picks on every message box shown while `action` runs and returns their texts, so a
+// test drives the same dialogs a user would answer.
+QStringList answerMessageBoxesDuring(const std::function<QMessageBox::StandardButton(QMessageBox*)>& choose,
+                                     const std::function<void()>& action)
+{
+    QStringList texts;
+    QTimer timer;
+    timer.setInterval(10);
+    QObject::connect(&timer, &QTimer::timeout, [&] {
+        auto* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (messageBox == nullptr || messageBox->property("testAnswered").toBool())
+            return;
+        messageBox->setProperty("testAnswered", true);
+        texts.append(messageBox->text());
+        messageBox->button(choose(messageBox))->click();
+    });
+    timer.start();
+    action();
+    return texts;
+}
+} // namespace
+
+void test_comparison::test_deletingFromLibraryNotOpenInPhotosKeepsFile()
+{
+    // Reported from a library on a Synology NAS: every deletion failed with AppleScript error 6 because Photos only
+    // scripts the library it has open, yet each video was then counted as removed while it stayed on disk.
+    // Removing the file instead would corrupt that library, so it must be refused and explained.
+    QTemporaryDir root;
+    QTemporaryDir trash;
+    QVERIFY(root.isValid() && trash.isValid());
+    const QString library = root.filePath(QStringLiteral("NAS Backup/Photos Library.photoslibrary"));
+    const QString path = createFileAt(library + "/originals/0/0A1B2C3D-1111-2222-3333-444455556666.mov");
+    QVERIFY(!path.isEmpty());
+
+    Prefs prefs;
+    Db::initDbAndCacheLocation(prefs);
+    // Even with a deletion setting that would happily move the file, nothing leaves the library.
+    prefs.delMode = Prefs::CUSTOM_TRASH;
+    prefs.customTrashFolder(QDir(trash.path()));
+    Video photosVideo(prefs, path);
+    Video otherVideo(prefs, root.filePath(QStringLiteral("other.mov")));
+    photosVideo.size = 2;
+    otherVideo.size = 1;
+    QVector<Video*> videos = {&photosVideo, &otherVideo};
+
+    auto comparison = makeApplePhotosComparison(videos, prefs,
+                                                [](const QString&) { return QStringLiteral(OBJ_C_FAILURE_STRING); });
+    QStringList albumAdds;
+    comparison->_addToApplePhotosTrashAlbum = [&albumAdds](const QString& mediaId) {
+        albumAdds.append(mediaId);
+        return QStringLiteral(OBJ_C_NOT_IN_OPEN_LIBRARY_STRING);
+    };
+    comparison->ui->disableDeleteConfirmationCheckbox->setChecked(true);
+    QSignalSpy statusMessages(comparison.get(), &Comparison::sendStatusMessage);
+
+    comparison->deleteVideo(0, true);
+    // Photos is asked by the asset UUID, which is the original's file name.
+    QCOMPARE(albumAdds, QStringList({QStringLiteral("0A1B2C3D-1111-2222-3333-444455556666")}));
+    QVERIFY(statusMessages.last().first().toString().contains(QStringLiteral("does not contain it")));
+
+    const QStringList texts = answerMessageBoxesDuring([](QMessageBox*) { return QMessageBox::Ok; },
+                                                       [&] { comparison->deleteVideo(0, false); });
+    QCOMPARE(texts.size(), 1);
+    QVERIFY(texts.first().contains(QDir::toNativeSeparators(library)));
+    QVERIFY(texts.first().contains(QStringLiteral("never deleted directly")));
+
+    QVERIFY(QFileInfo::exists(path));
+    QVERIFY(QDir(trash.path()).isEmpty());
+    QVERIFY(!photosVideo.trashed);
+    QCOMPARE(comparison->_videosDeleted, 0);
+    QVERIFY(!comparison->_someWereMovedInApplePhotosLibrary);
+
+    prefs.clearCustomTrashFolder();
+}
+
+void test_comparison::test_failedApplePhotosAlbumAddKeepsVideo()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString path =
+        createFileAt(root.filePath(QStringLiteral("Photos Library.photoslibrary/originals/0/0A1B2C3D-AAAA.mov")));
+    QVERIFY(!path.isEmpty());
+
+    Prefs prefs;
+    Db::initDbAndCacheLocation(prefs);
+    Video photosVideo(prefs, path);
+    Video otherVideo(prefs, root.filePath(QStringLiteral("other.mov")));
+    photosVideo.size = 2;
+    otherVideo.size = 1;
+    QVector<Video*> videos = {&photosVideo, &otherVideo};
+
+    auto comparison = makeApplePhotosComparison(videos, prefs,
+                                                [](const QString&) { return QStringLiteral(OBJ_C_FAILURE_STRING); });
+    comparison->_addToApplePhotosTrashAlbum = [](const QString&) {
+        return QStringLiteral("{ NSAppleScriptErrorNumber = -1743; }");
+    };
+    comparison->ui->disableDeleteConfirmationCheckbox->setChecked(true);
+
+    // A failed album add leaves the video in place and uncounted instead of reporting it moved.
+    comparison->deleteVideo(0, true);
+    QVERIFY(QFileInfo::exists(path));
+    QVERIFY(!photosVideo.trashed);
+    QCOMPARE(comparison->_videosDeleted, 0);
+    QVERIFY(!comparison->_someWereMovedInApplePhotosLibrary);
+
+    // The real Photos flow still only adds the media to the album and never touches the file.
+    comparison->_addToApplePhotosTrashAlbum = [](const QString&) { return QStringLiteral(OBJ_C_SUCCESS_STRING); };
+    comparison->deleteVideo(0, true);
+    QVERIFY(QFileInfo::exists(path));
+    QVERIFY(photosVideo.trashed);
+    QCOMPARE(comparison->_videosDeleted, 1);
+    QVERIFY(comparison->_someWereMovedInApplePhotosLibrary);
+}
+
 void test_comparison::test_applePhotosNameLookupIsSynchronousAndSessionOnly()
 {
     Prefs prefs;

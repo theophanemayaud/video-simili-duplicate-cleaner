@@ -1,4 +1,5 @@
 #include "video.h"
+#include "videodiscovery.h"
 
 #include <cmath>
 #include <memory>
@@ -148,9 +149,9 @@ QString Video::validateInput() const
     if (!QFileInfo::exists(_filePathName))
         return "file doesn't seem to exist";
 #ifdef Q_OS_MACOS
-    else if (_filePathName.contains(".photoslibrary")) {
+    else if (!applePhotosLibraryOf(_filePathName).isEmpty()) {
         const QString fileNameNoExt = QFileInfo(_filePathName).completeBaseName();
-        if (!_filePathName.contains(".photoslibrary/originals/"))
+        if (!isApplePhotosOriginal(_filePathName))
             return "file is an Apple Photos derivative";
         else if (fileNameNoExt.contains("_"))
             return "video seems to be a live photo, so deal with it as a photo.";
