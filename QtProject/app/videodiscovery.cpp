@@ -9,6 +9,20 @@
 
 namespace
 {
+bool isApplePhotosLibraryName(const QString& name)
+{
+    return name.endsWith(QStringLiteral(".photoslibrary"), Qt::CaseInsensitive);
+}
+
+// Index of the first path component naming a .photoslibrary bundle, or -1.
+qsizetype applePhotosLibraryComponent(const QStringList& components)
+{
+    for (qsizetype i = 0; i < components.size(); ++i)
+        if (isApplePhotosLibraryName(components[i]))
+            return i;
+    return -1;
+}
+
 // Photos keeps a derivative and a thumbnail for every asset, so a real library holds hundreds of thousands of files
 // under resources/ while only originals/ can hold a video worth reviewing: Video::internalProcess rejects anything
 // outside originals/ as a derivative. Enumerating the rest froze the UI for around 25s on a 440k entry library and
@@ -16,7 +30,7 @@ namespace
 // A library without originals/ holds nothing we would accept, hence an empty result rather than a full walk.
 QStringList directoriesToScanFor(const QDir& dir)
 {
-    if (!dir.dirName().endsWith(QStringLiteral(".photoslibrary")))
+    if (!isApplePhotosLibraryName(dir.dirName()))
         return {dir.path()};
 
     const QString originals = dir.filePath(QStringLiteral("originals"));
@@ -43,6 +57,24 @@ QSet<QString> videoSuffixesFrom(const QStringList& extensionFilters)
     return suffixes;
 }
 } // namespace
+
+QString applePhotosLibraryOf(const QString& filePath)
+{
+    const QStringList components = QDir::fromNativeSeparators(filePath).split(u'/');
+    const qsizetype library = applePhotosLibraryComponent(components);
+    if (library < 0)
+        return {};
+    return components.first(library + 1).join(u'/');
+}
+
+bool isApplePhotosOriginal(const QString& filePath)
+{
+    const QStringList components = QDir::fromNativeSeparators(filePath).split(u'/');
+    const qsizetype library = applePhotosLibraryComponent(components);
+    // Photos keeps the user's real assets only under the bundle's top-level originals/ folder.
+    return library >= 0 && library + 1 < components.size()
+           && components[library + 1].compare(QStringLiteral("originals"), Qt::CaseInsensitive) == 0;
+}
 
 QStringList loadVideoExtensionFilters()
 {

@@ -11,6 +11,7 @@
 #include "internal/backgroundmatchdiscovery.h"
 #include "internal/videopairmatcher.h"
 #include "internal/videopairspace.h"
+#include "videodiscovery.h"
 
 #include "ui_comparison.h" // WARNING : don't include this in the header file, otherwise includes from other files will be broken
 
@@ -47,6 +48,10 @@ Comparison::Comparison(const QVector<Video*>& videosParam, Prefs& prefsParam, co
 
 #ifdef Q_OS_MACOS
     _applePhotosNameLookup = applePhotosNameFromPhotoKit;
+    _addToApplePhotosTrashAlbum = [](const QString& mediaId) {
+        return QString::fromLocal8Bit(
+            Obj_C::obj_C_addMediaToAlbum(QString(APP_NAME).toLocal8Bit().data(), mediaId.toLocal8Bit().data()));
+    };
 #endif
 
     this->setGeometry(mainWindowGeometry);
@@ -472,7 +477,7 @@ void Comparison::showVideo(const QString& side)
     Image->setPixmap(QPixmap::fromImage(image).scaled(Image->width(), Image->height(), Qt::KeepAspectRatio));
 
 #ifdef Q_OS_MACOS
-    if (_videos[thisVideo]->_filePathName.contains(".photoslibrary"))
+    if (isApplePhotosOriginal(_videos[thisVideo]->_filePathName))
         lookUpApplePhotosName(thisVideo);
 #endif
 
@@ -835,7 +840,7 @@ void Comparison::openFileManager(const QString& filename)
     // https://stackoverflow.com/questions/48243245/qdesktopservicesopenurl-cannot-open-directory-in-mac-finder
     QProcess::startDetached("explorer", {"/select,", QDir::toNativeSeparators(filename)});
 #elif defined(Q_OS_MACOS)
-    if (!filename.contains(".photoslibrary")) {
+    if (applePhotosLibraryOf(filename).isEmpty()) {
         QProcess::startDetached("open", QStringList() << "-R" << filename);
     }
     else {
@@ -881,7 +886,7 @@ void Comparison::on_rightImage_clicked()
 void Comparison::openMedia(const QString filename)
 {
 #ifdef Q_OS_MACOS
-    if (!filename.contains(".photoslibrary")) {
+    if (applePhotosLibraryOf(filename).isEmpty()) {
 #endif
         QDesktopServices::openUrl(QUrl::fromLocalFile(filename));
 #ifdef Q_OS_MACOS
@@ -951,163 +956,181 @@ void Comparison::deleteVideo(const int& side, const bool auto_trash_mode)
             return;
         }
 #ifdef Q_OS_MACOS
-        // we must never delete files from the Apple Photos Library, although we can detect them !
-        else if (filename.contains(".photoslibrary")) {
-            if (!filename.contains(".photoslibrary/originals/")) {
-                if (!auto_trash_mode)
-                    QMessageBox::information(this, "",
-                                             QString("The file is a derivative media created by Apple Photos. "
-                                                     "It shouldn't have been detected in the first place, sorry. "
-                                                     "It must and will not be deleted."));
-                emit sendStatusMessage(QString("Error, file %1 was an Apple Photos Library derivative not an original.")
-                                           .arg(QDir::toNativeSeparators(filename)));
-                return;
-            }
-            else { // only video in subfolder originals are true videos
-                // We'll now tell Apple Photos via AppleScript to add videos to be deleted to a specific album so the user can manually delete them all at once
-                const QString fileNameNoExt = QFileInfo(filename).completeBaseName();
-                // TODO : if contains _ then video is probably a live photo media, so should not modify it ! -> should preferably discard at scan time... ?
-                if (fileNameNoExt.contains("_")) {
-                    if (!auto_trash_mode)
-                        QMessageBox::information(this, "",
-                                                 "This video is in an Apple Photos Libray, and seems to be from a Live "
-                                                 "Photo, not a real video. \n"
-                                                 "You should use duplicate photo scanners to deal with it.");
-                    emit sendStatusMessage(QString("Did not add %1 into Apple Photos Library album : it seems to be a "
-                                                   "live photo, so deal with it as a photo.")
-                                               .arg(QDir::toNativeSeparators(filename)));
-                    return;
-                }
-                else { // only videos that aren't live photos
-                    QString returnValue = QString::fromLocal8Bit(Obj_C::obj_C_addMediaToAlbum(
-                        QString(APP_NAME).toLocal8Bit().data(), fileNameNoExt.toLocal8Bit().data()));
-                    if (!returnValue.contains(OBJ_C_SUCCESS_STRING)) {
-                        if (!auto_trash_mode)
-                            QMessageBox::information(
-                                this, "",
-                                QString("Unknown error adding into Apple Photos Library album, sorry. "
-                                        "Video might be in Apple Photos trash. "
-                                        "Make sure to empty Apple Photos trash."
-                                        "\n\nError:%1")
-                                    .arg(returnValue));
-                        emit sendStatusMessage(QString("Unknown error adding %1 into Apple Photos Library album.")
-                                                   .arg(QDir::toNativeSeparators(filename)));
-                    }
-                    // Finally if reached here: it is "deleted" so remove from DB
-                    // NB : we only delete the file from the disk, and not from _videos, as we check
-                    //      when going to the next/prev video that each exists, or skip it.
-                    _someWereMovedInApplePhotosLibrary =
-                        true; // used to check at the very end, to display reminder message to user
-                    _videos[side]->trashed =
-                        true; // could check simply if file still exists on disk but not in case of Apple Photos...
-                    _videosDeleted++;
-                    _spaceSaved = _spaceSaved + _videos[side]->size;
-
-                    ui->trashedFiles->setVisible(true);
-                    ui->trashedFiles->setText(QStringLiteral("Moved %1 to trash").arg(_videosDeleted));
-                    emit sendStatusMessage(QString("Moved %1 to album 'Trash from %2' of Apple Photos Library")
-                                               .arg(QDir::toNativeSeparators(filename), APP_NAME));
-
-                    Db(_prefs.cacheFilePathName())
-                        .removeVideo(filename); // remove it from the cache as it is not needed anymore !
-                    if (!auto_trash_mode)       // in auto trash mode, the seeking is already handled
-                        _seekForwards ? on_nextVideo_clicked() : on_prevVideo_clicked();
-                    return;
-                }
-            }
+        const QString photosLibrary = applePhotosLibraryOf(filename);
+        if (!photosLibrary.isEmpty()) {
+            deleteThroughApplePhotos(side, photosLibrary, auto_trash_mode);
+            return;
         }
 #endif
-        else {
-            if (_prefs.delMode == Prefs::DIRECT_DELETION) {
-                if (!QFile::remove(filename)) {
-                    if (!auto_trash_mode)
-                        QMessageBox::information(this, "", "Could not delete. Check file permissions");
-                    else
-                        emit sendStatusMessage(
-                            QString("Error deleting video %1").arg(QDir::toNativeSeparators(filename)));
-                    return;
-                }
+        if (_prefs.delMode == Prefs::DIRECT_DELETION) {
+            if (!QFile::remove(filename)) {
+                if (!auto_trash_mode)
+                    QMessageBox::information(this, "", "Could not delete. Check file permissions");
+                else
+                    emit sendStatusMessage(
+                        QString("Error deleting video %1").arg(QDir::toNativeSeparators(filename)));
+                return;
             }
-            else if (_prefs.delMode == Prefs::CUSTOM_TRASH) { // otherwise we move to the custom folder selected by user
-                const auto customTrashFolder = _prefs.customTrashFolder();
-                if (!customTrashFolder.exists()) {
+        }
+        else if (_prefs.delMode == Prefs::CUSTOM_TRASH) { // otherwise we move to the custom folder selected by user
+            const auto customTrashFolder = _prefs.customTrashFolder();
+            if (!customTrashFolder.exists()) {
+                if (!auto_trash_mode)
+                    QMessageBox::information(this, "", "Selected folder to move files into doesn't seem to exist");
+                else
+                    emit sendStatusMessage(
+                        QString("Error moving to selected folder, it doesn't seem to exist for video %1")
+                            .arg(QDir::toNativeSeparators(filename)));
+                return;
+            }
+            else { // the destination directory does exist
+                QFileInfo newFileInfo(customTrashFolder, QFileInfo(filename).fileName());
+                if (newFileInfo.exists()) // create random name to make sure it doesn't exist
+                    newFileInfo.setFile(customTrashFolder,
+                                        QFileInfo(filename).completeBaseName() + "-"
+                                            + QUuid::createUuid().toString().remove("{").remove("}") + "."
+                                            + QFileInfo(filename).suffix());
+                // rename actually moves to new path !
+                if (!QFile(filename).rename(newFileInfo.absoluteFilePath())) {
                     if (!auto_trash_mode)
-                        QMessageBox::information(this, "", "Selected folder to move files into doesn't seem to exist");
+                        QMessageBox::information(this, "",
+                                                 "Could not move file to selected folder. Check file permissions.");
                     else
                         emit sendStatusMessage(
-                            QString("Error moving to selected folder, it doesn't seem to exist for video %1")
+                            QString("Error moving to selected folder, check file permissions of video %1")
                                 .arg(QDir::toNativeSeparators(filename)));
                     return;
                 }
-                else { // the destination directory does exist
-                    QFileInfo newFileInfo(customTrashFolder, QFileInfo(filename).fileName());
-                    if (newFileInfo.exists()) // create random name to make sure it doesn't exist
-                        newFileInfo.setFile(customTrashFolder,
-                                            QFileInfo(filename).completeBaseName() + "-"
-                                                + QUuid::createUuid().toString().remove("{").remove("}") + "."
-                                                + QFileInfo(filename).suffix());
-                    // rename actually moves to new path !
-                    if (!QFile(filename).rename(newFileInfo.absoluteFilePath())) {
-                        if (!auto_trash_mode)
-                            QMessageBox::information(this, "",
-                                                     "Could not move file to selected folder. Check file permissions.");
-                        else
-                            emit sendStatusMessage(
-                                QString("Error moving to selected folder, check file permissions of video %1")
-                                    .arg(QDir::toNativeSeparators(filename)));
-                        return;
-                    }
-                }
             }
-            else { // meaning _prefs.delMode==Prefs::STANDARD_TRASH
-                if (!QFile::moveToTrash(filename)) {
-                    if (!auto_trash_mode)
-                        QMessageBox::information(this, "",
-                                                 "Could not move file to trash. Check file permissions, "
-                                                 "and if a trash exists in your file system "
-                                                 "(eg network locations do not have a trash).\n\n"
-                                                 "You could try again with direct deletion enabled, or "
-                                                 "with a custom trash folder.");
-                    else
-                        emit sendStatusMessage(
-                            QString("Error moving to trash video %1").arg(QDir::toNativeSeparators(filename)));
-                    return;
-                }
-            }
-
-            // Reaches here if video was successfully handled (except apple photo case)
-            // NB : we only delete the file from the disk, and not from _videos, as we check
-            //      when going to the next/prev video that each exists, or skip it.
-            _videos[side]->trashed =
-                true; // could check simply if file still exists on disk but not in case of Apple Photos...
-            _videosDeleted++;
-            _spaceSaved = _spaceSaved + _videos[side]->size;
-            ui->trashedFiles->setVisible(true);
-
-            switch (_prefs.delMode) {
-            case Prefs::STANDARD_TRASH:
-                ui->trashedFiles->setText(QStringLiteral("Moved %1 to trash").arg(_videosDeleted));
-                emit sendStatusMessage(QString("Moved %1 to trash").arg(QDir::toNativeSeparators(filename)));
-                break;
-            case Prefs::CUSTOM_TRASH:
-                ui->trashedFiles->setText(QStringLiteral("Moved %1 to selected folder").arg(_videosDeleted));
-                emit sendStatusMessage(QString("Moved %1 to selected folder").arg(QDir::toNativeSeparators(filename)));
-                break;
-            case Prefs::DIRECT_DELETION:
-                ui->trashedFiles->setText(QStringLiteral("Deleted %1").arg(_videosDeleted));
-                emit sendStatusMessage(QString("Deleted %1").arg(QDir::toNativeSeparators(filename)));
-                break;
-            default:
-                break;
-            }
-
-            Db(_prefs.cacheFilePathName())
-                .removeVideo(filename); // remove it from the cache as it is not needed anymore !
-            if (!auto_trash_mode)       // in auto trash mode, the seeking is already handled
-                _seekForwards ? on_nextVideo_clicked() : on_prevVideo_clicked();
         }
+        else { // meaning _prefs.delMode==Prefs::STANDARD_TRASH
+            if (!QFile::moveToTrash(filename)) {
+                if (!auto_trash_mode)
+                    QMessageBox::information(this, "",
+                                             "Could not move file to trash. Check file permissions, "
+                                             "and if a trash exists in your file system "
+                                             "(eg network locations do not have a trash).\n\n"
+                                             "You could try again with direct deletion enabled, or "
+                                             "with a custom trash folder.");
+                else
+                    emit sendStatusMessage(
+                        QString("Error moving to trash video %1").arg(QDir::toNativeSeparators(filename)));
+                return;
+            }
+        }
+
+        // Reaches here if video was successfully handled (except apple photo case)
+        // NB : we only delete the file from the disk, and not from _videos, as we check
+        //      when going to the next/prev video that each exists, or skip it.
+        _videos[side]->trashed =
+            true; // could check simply if file still exists on disk but not in case of Apple Photos...
+        _videosDeleted++;
+        _spaceSaved = _spaceSaved + _videos[side]->size;
+        ui->trashedFiles->setVisible(true);
+
+        switch (_prefs.delMode) {
+        case Prefs::STANDARD_TRASH:
+            ui->trashedFiles->setText(QStringLiteral("Moved %1 to trash").arg(_videosDeleted));
+            emit sendStatusMessage(QString("Moved %1 to trash").arg(QDir::toNativeSeparators(filename)));
+            break;
+        case Prefs::CUSTOM_TRASH:
+            ui->trashedFiles->setText(QStringLiteral("Moved %1 to selected folder").arg(_videosDeleted));
+            emit sendStatusMessage(QString("Moved %1 to selected folder").arg(QDir::toNativeSeparators(filename)));
+            break;
+        case Prefs::DIRECT_DELETION:
+            ui->trashedFiles->setText(QStringLiteral("Deleted %1").arg(_videosDeleted));
+            emit sendStatusMessage(QString("Deleted %1").arg(QDir::toNativeSeparators(filename)));
+            break;
+        default:
+            break;
+        }
+
+        Db(_prefs.cacheFilePathName())
+            .removeVideo(filename); // remove it from the cache as it is not needed anymore !
+        if (!auto_trash_mode)       // in auto trash mode, the seeking is already handled
+            _seekForwards ? on_nextVideo_clicked() : on_prevVideo_clicked();
     }
 }
+
+#ifdef Q_OS_MACOS
+void Comparison::deleteThroughApplePhotos(const int side, const QString& library, const bool auto_trash_mode)
+{
+    const QString filename = _videos[side]->_filePathName;
+    const QString nativeFilename = QDir::toNativeSeparators(filename);
+    if (!isApplePhotosOriginal(filename)) {
+        if (!auto_trash_mode)
+            QMessageBox::information(this, "",
+                                     QString("The file is a derivative media created by Apple Photos. "
+                                             "It shouldn't have been detected in the first place, sorry. "
+                                             "It must and will not be deleted."));
+        emit sendStatusMessage(
+            QString("Error, file %1 was an Apple Photos Library derivative not an original.").arg(nativeFilename));
+        return;
+    }
+
+    const QString mediaId = QFileInfo(filename).completeBaseName();
+    // TODO : if contains _ then video is probably a live photo media, so should not modify it ! -> should preferably discard at scan time... ?
+    if (mediaId.contains("_")) {
+        if (!auto_trash_mode)
+            QMessageBox::information(this, "",
+                                     "This video is in an Apple Photos Libray, and seems to be from a Live "
+                                     "Photo, not a real video. \n"
+                                     "You should use duplicate photo scanners to deal with it.");
+        emit sendStatusMessage(QString("Did not add %1 into Apple Photos Library album : it seems to be a "
+                                       "live photo, so deal with it as a photo.")
+                                   .arg(nativeFilename));
+        return;
+    }
+
+    const QString returnValue = _addToApplePhotosTrashAlbum(mediaId);
+    if (returnValue.contains(OBJ_C_NOT_IN_OPEN_LIBRARY_STRING)) {
+        // Photos doesn't manage this file: it belongs to another library (a copy or backup on an external drive or
+        // NAS, or a library not currently open in Photos), or it is already in Recently Deleted. Deleting it from
+        // disk would leave that library referencing a missing original, so the user is told how to proceed instead.
+        if (!auto_trash_mode)
+            QMessageBox::information(
+                this, "Video in another Apple Photos library",
+                QString("This video is inside the Apple Photos library:\n%1\n\n"
+                        "The library open in Photos does not contain it: it is another library (for example a copy "
+                        "or backup on an external drive or a NAS), or the video is already in the Recently Deleted "
+                        "album of Photos.\n\n"
+                        "Files inside a Photos library are never deleted directly, as that would corrupt the "
+                        "library. To remove it, open that library in Photos (hold the Option key while launching "
+                        "Photos) and delete it again, or keep this one and delete the other copy instead.")
+                    .arg(QDir::toNativeSeparators(library)));
+        emit sendStatusMessage(QString("Skipped %1 from the Apple Photos library %2: the library open in Photos "
+                                       "does not contain it (another library, or already in Recently Deleted).")
+                                   .arg(nativeFilename, QDir::toNativeSeparators(library)));
+        return;
+    }
+    if (!returnValue.contains(OBJ_C_SUCCESS_STRING)) {
+        // Nothing was added, so the video is left as is rather than counted as removed.
+        if (!auto_trash_mode)
+            QMessageBox::information(
+                this, "",
+                QString("Unknown error adding into Apple Photos Library album, sorry.\n\nError:%1").arg(returnValue));
+        emit sendStatusMessage(
+            QString("Unknown error adding %1 into Apple Photos Library album: %2").arg(nativeFilename, returnValue));
+        return;
+    }
+
+    // NB : we only mark the video, and not remove it from _videos, as we check
+    //      when going to the next/prev video that each exists, or skip it.
+    _someWereMovedInApplePhotosLibrary = true; // used to check at the very end, to display reminder message to user
+    _videos[side]->trashed = true; // the file stays on disk until the user deletes the album's media in Photos
+    _videosDeleted++;
+    _spaceSaved = _spaceSaved + _videos[side]->size;
+
+    ui->trashedFiles->setVisible(true);
+    ui->trashedFiles->setText(QStringLiteral("Moved %1 to trash").arg(_videosDeleted));
+    emit sendStatusMessage(
+        QString("Moved %1 to album 'Trash from %2' of Apple Photos Library").arg(nativeFilename, APP_NAME));
+
+    Db(_prefs.cacheFilePathName()).removeVideo(filename); // remove it from the cache as it is not needed anymore !
+    if (!auto_trash_mode)                                 // in auto trash mode, the seeking is already handled
+        _seekForwards ? on_nextVideo_clicked() : on_prevVideo_clicked();
+}
+#endif
 
 void Comparison::on_leftMove_clicked()
 {
@@ -1122,7 +1145,7 @@ void Comparison::on_rightMove_clicked()
 void Comparison::moveVideo(const QString& from, const QString& to)
 {
 #ifdef Q_OS_MACOS
-    if (from.contains(".photoslibrary")) {
+    if (!applePhotosLibraryOf(from).isEmpty()) {
         QMessageBox::information(this, "", "This file is in an Apple Photos Library, cannot move !");
         return;
     }

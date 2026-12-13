@@ -79,6 +79,15 @@ class Comparison : public QDialog
     ApplePhotosNameLookup _applePhotosNameLookup;
 
     void lookUpApplePhotosName(int videoIndex);
+
+    // Adds the media to the "Trash from <app>" album of the library open in Photos. Indirection so tests can stand in
+    // for Photos, whose scripting can't run in CI.
+    using ApplePhotosTrashAlbumAdd = std::function<QString(const QString& mediaId)>;
+    ApplePhotosTrashAlbumAdd _addToApplePhotosTrashAlbum;
+
+    // Files of a Photos library are never removed from disk: the library would keep referencing a missing original.
+    // Originals of the library open in Photos go to an album for the user to delete in Photos; others are refused.
+    void deleteThroughApplePhotos(int side, const QString& library, bool auto_trash_mode);
 #endif
 
     void seekFromSliderPosition(int position);

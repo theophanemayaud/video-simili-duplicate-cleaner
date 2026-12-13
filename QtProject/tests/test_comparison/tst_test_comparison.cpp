@@ -1,4 +1,8 @@
+#include <QApplication>
 #include <QCoreApplication>
+#include <QMessageBox>
+#include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
 #include <cmath>
@@ -11,6 +15,8 @@
 #include "../../app/comparison/internal/ssim.h"
 #include "../../app/comparison/internal/videopairmatcher.h"
 #include "../../app/comparison/internal/videopairspace.h"
+#include "../../app/comparison/ui_comparison.h"
+#include "../../app/db.h"
 #include "../../app/videometadata.h"
 
 class CacheModeRestore
@@ -41,6 +47,7 @@ class test_comparison : public QObject
 #ifdef Q_OS_MACOS
     void test_applePhotosNameLookupIsSynchronousAndSessionOnly();
     void test_applePhotosNameLookupReportsRefusedAccess();
+    void test_deletingVideosInsideApplePhotosLibraries();
 #endif
     void test_videoPairSpaceRoundTrip();
     void test_videoPairMatcherUsesConfigSnapshot();
@@ -175,6 +182,106 @@ void test_comparison::test_videoToDelete_RotatedCopyComparesSwappedResolution()
 }
 
 #ifdef Q_OS_MACOS
+namespace
+{
+QString createFileAt(const QString& path)
+{
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return {};
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write("video bytes") < 0)
+        return {};
+    return path;
+}
+
+// Accepts every message box shown while `action` runs and returns their texts.
+QStringList acceptMessageBoxesDuring(const std::function<void()>& action)
+{
+    QStringList texts;
+    QTimer timer;
+    timer.setInterval(10);
+    QObject::connect(&timer, &QTimer::timeout, [&texts] {
+        auto* messageBox = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (messageBox == nullptr || messageBox->property("testAnswered").toBool())
+            return;
+        messageBox->setProperty("testAnswered", true);
+        texts.append(messageBox->text());
+        messageBox->accept();
+    });
+    timer.start();
+    action();
+    return texts;
+}
+} // namespace
+
+void test_comparison::test_deletingVideosInsideApplePhotosLibraries()
+{
+    // Files inside a Photos library are never removed from disk, as that would corrupt the library: they are handed to
+    // the library open in Photos, or refused when Photos doesn't manage them (a library copied to a NAS, as reported by
+    // a user whose deletions were all counted while every file stayed on disk).
+    QTemporaryDir root;
+    QTemporaryDir trash;
+    QVERIFY(root.isValid() && trash.isValid());
+    const QString nasLibrary = root.filePath(QStringLiteral("NAS Backup/Photos Library.photoslibrary"));
+    const QString lookAlikePath =
+        createFileAt(root.filePath(QStringLiteral("Photos.photoslibrary-backup/originals/A/look-alike.mov")));
+    const QString nasPath = createFileAt(nasLibrary + "/originals/0/0A1B2C3D-1111-2222-3333-444455556666.mov");
+    const QString openLibrary = root.filePath(QStringLiteral("Photos Library.photoslibrary"));
+    const QString failingPath = createFileAt(openLibrary + "/originals/1/1A1B2C3D-1111-2222-3333-444455556666.mov");
+    const QString openPath = createFileAt(openLibrary + "/originals/2/2A1B2C3D-1111-2222-3333-444455556666.mov");
+    for (const QString& path : {lookAlikePath, nasPath, failingPath, openPath})
+        QVERIFY(!path.isEmpty());
+
+    Prefs prefs;
+    Db::initDbAndCacheLocation(prefs);
+    // A deletion setting that would happily move any file shows that library files never reach it.
+    prefs.delMode = Prefs::CUSTOM_TRASH;
+    prefs.customTrashFolder(QDir(trash.path()));
+    Video lookAlikeVideo(prefs, lookAlikePath);
+    Video nasVideo(prefs, nasPath);
+    Video failingVideo(prefs, failingPath);
+    Video openVideo(prefs, openPath);
+    QVector<Video*> videos = {&lookAlikeVideo, &nasVideo, &failingVideo, &openVideo};
+
+    auto comparison = makeApplePhotosComparison(videos, prefs,
+                                                [](const QString&) { return QStringLiteral(OBJ_C_FAILURE_STRING); });
+    comparison->_addToApplePhotosTrashAlbum = [](const QString& mediaId) {
+        if (mediaId.startsWith(u'0'))
+            return QStringLiteral(OBJ_C_NOT_IN_OPEN_LIBRARY_STRING);
+        if (mediaId.startsWith(u'1'))
+            return QStringLiteral("{ NSAppleScriptErrorNumber = -1743; }");
+        return QStringLiteral(OBJ_C_SUCCESS_STRING);
+    };
+    comparison->ui->disableDeleteConfirmationCheckbox->setChecked(true);
+    const auto removedCount = [&comparison] { return comparison->ui->trashedFiles->text(); };
+
+    // A folder merely named like a library is an ordinary folder.
+    comparison->deleteVideo(0, true);
+    QVERIFY(!QFileInfo::exists(lookAlikePath));
+    QVERIFY(QFileInfo::exists(trash.filePath(QStringLiteral("look-alike.mov"))));
+    QVERIFY(removedCount().startsWith(QStringLiteral("Moved 1 ")));
+
+    // Not in the library open in Photos: refused, telling the user which library holds it.
+    const QStringList texts = acceptMessageBoxesDuring([&] { comparison->deleteVideo(1, false); });
+    QCOMPARE(texts.size(), 1);
+    QVERIFY(texts.first().contains(QDir::toNativeSeparators(nasLibrary)));
+    comparison->deleteVideo(1, true);
+    QVERIFY(QFileInfo::exists(nasPath));
+
+    // Photos failing for another reason is not reported as a removal either.
+    comparison->deleteVideo(2, true);
+    QVERIFY(QFileInfo::exists(failingPath));
+    QVERIFY(removedCount().startsWith(QStringLiteral("Moved 1 ")));
+
+    // Handed to the open library: counted, while the file stays for the user to delete in Photos.
+    comparison->deleteVideo(3, true);
+    QVERIFY(QFileInfo::exists(openPath));
+    QVERIFY(removedCount().startsWith(QStringLiteral("Moved 2 ")));
+
+    QCOMPARE(QDir(trash.path()).entryList(QDir::Files), QStringList({QStringLiteral("look-alike.mov")}));
+    prefs.clearCustomTrashFolder();
+}
+
 void test_comparison::test_applePhotosNameLookupIsSynchronousAndSessionOnly()
 {
     Prefs prefs;
