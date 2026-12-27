@@ -31,14 +31,6 @@ inline int64_t positionForPair(int videoCount, int left, int right)
     //
     // (1, 3) is the second pair in the row starting at position 5, giving position 6.
     //
-    // With n = videoCount, videos from 0 to n - 1, pair space is laid out in rows by the left video:
-    //
-    //   (0, 1), (0, 2), ... (0, n-1), n-1 comparisons,        positions 1,             2,  ...              n - 1
-    //   (1, 2), (1, 3), ... (1, n-1), n-2 comparisons,        positions n-1  +1, n-1  +2, ... n-1  + n-2 = 2n - 3
-    //   (2, 3), (2, 4), ... (2, n-1), n-3 comparisons,        positions 2n-3 +1, 2n-3 +2, ... 2n-3 + n-3 = 3n - 6
-    //   ...
-    //   (n-2, n-1)                    n-(n-1) = 1 comparison, position  (n-2)*n - (n-2)*(n-1)/2 + 1      = n*(n-1)/2
-    //
     //  Before row `left` there are
     //
     //   (n - 1) + (n - 2) + ... + (n - left)
@@ -91,9 +83,6 @@ inline VideoPairPosition pairAtPosition(int videoCount, int64_t position)
 // then use these O(1) operations for each subsequent pair.
 inline void advancePair(int videoCount, VideoPairPosition& pair)
 {
-    // Move to the next pair in row order without converting the new position
-    // through pairAtPosition(). Crossing a row resets `right` after advancing
-    // `left`.
     Q_ASSERT(0 <= pair.left && pair.left < pair.right && pair.right < videoCount);
     Q_ASSERT(pair.position < comparisonCount(videoCount));
 

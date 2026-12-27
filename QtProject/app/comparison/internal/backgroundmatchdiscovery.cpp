@@ -57,9 +57,6 @@ void BackgroundMatchDiscovery::start(const QVector<Video*>& videos, const VideoP
         _workers.append(QtConcurrent::run([this, generation, videosSnapshot, configSnapshot, maxPosition, chunkCount,
                                            runState]() {
             while (!runState->cancelled) {
-                // Chunk indexes are zero-based. fetch_add() returns the
-                // current value to this worker, then increments it for
-                // the next worker claiming a chunk.
                 const int chunk = runState->nextChunk.fetch_add(1);
                 if (chunk >= chunkCount)
                     return;
