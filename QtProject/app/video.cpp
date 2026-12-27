@@ -875,89 +875,6 @@ QImage Video::getQImageFromFrame(const ffmpeg::AVFrame* pFrame, int presentation
         return QImage();
     }
 
-    // ---------------------------
-    // Possibility 1 : convert to second frame, then load into QImage : has memory leak issue !!!
-    //    ffmpeg::AVFrame* frameRGB = ffmpeg::av_frame_alloc();
-    //    frameRGB->width = pFrame->width;
-    //    frameRGB->height = pFrame->height;
-    //    frameRGB->format = ffmpeg::AV_PIX_FMT_RGB24;
-    //    ffmpeg::avpicture_alloc((ffmpeg::AVPicture*)frameRGB,
-    //                            ffmpeg::AV_PIX_FMT_RGB24,
-    //                            pFrame->width,
-    //                            pFrame->height);
-
-    //    if(ffmpeg::sws_scale(img_convert_ctx,
-    //                pFrame->data,
-    //                pFrame->linesize, 0,
-    //                pFrame->height,
-    //                frameRGB->data,
-    //                frameRGB->linesize)
-    //            != pFrame->height){
-    //        qDebug() << "Error changing frame color range "<<filename;
-    //        ffmpeg::av_frame_free(&frameRGB);
-    //        ffmpeg::sws_freeContext(img_convert_ctx);
-    //        return QImage();
-    //    }
-
-    //    QImage image(frameRGB->data[0],
-    //                     pFrame->width,
-    //                     pFrame->height,
-    //                     frameRGB->linesize[0],
-    //                     QImage::Format_RGB888);
-
-    ////    ffmpeg::avpicture_free((ffmpeg::AVPicture*)frameRGB); // Problem as this frees the underlying data which QImage share
-    //    ffmpeg::av_frame_free(&frameRGB);
-
-    // ---------------------------
-    // Possibility 2 : directly convert into QImage -> has problem when source frame width is not multiple of 4 (QImage ligns are 32 bit aligned)
-    //    QImage image(pFrame->width,
-    //                 pFrame->height,
-    //                 QImage::Format_RGB888);
-
-    //    int rgb_linesizes[8] = {0};
-    //    rgb_linesizes[0] = 3*pFrame->width;
-
-    //    if(ffmpeg::sws_scale(img_convert_ctx,
-    //                pFrame->data,
-    //                pFrame->linesize, 0,
-    //                pFrame->height,
-    //                (uint8_t *[]){image.bits()},
-    //                rgb_linesizes)
-    //            != pFrame->height){
-    //        qDebug() << "Error changing frame color range "<<filename;
-    //        ffmpeg::sws_freeContext(img_convert_ctx);
-    //        return QImage();
-    //    }
-
-    // ---------------------------
-    // Possibility 3 : modif attempt of 1 without deprecated stuff
-    //    int rgb_linesizes[8] = {0};
-    //    rgb_linesizes[0] = 3*pFrame->width;
-
-    //    unsigned char* rgbData[8];
-    //    int imgBytesSyze = 3*pFrame->height*pFrame->width;
-    //    rgbData[0] = (unsigned char *)malloc(imgBytesSyze);
-    //    if(ffmpeg::sws_scale(img_convert_ctx,
-    //                pFrame->data,
-    //                pFrame->linesize, 0,
-    //                pFrame->height,
-    //                rgbData,
-    //                rgb_linesizes)
-    //            != pFrame->height){
-    //        qDebug() << "Error changing frame color range "<<filename;
-    //        free(rgbData[0]);
-    //        ffmpeg::sws_freeContext(img_convert_ctx);
-    //        return QImage();
-    //    }
-
-    //    QImage image(rgbData[0],
-    //                 pFrame->width,
-    //                 pFrame->height,
-    //                 rgb_linesizes[0],
-    //                 QImage::Format_RGB888);
-
-    // ---------------------------
-    // Possibility 4 : modif attempt of 3 to do memcopy
     QImage image(pFrame->width, pFrame->height, QImage::Format_RGB888);
 
     int rgb_linesizes[8] = {0};
@@ -974,7 +891,7 @@ QImage Video::getQImageFromFrame(const ffmpeg::AVFrame* pFrame, int presentation
     }
     if (ffmpeg::sws_scale(
             img_convert_ctx, pFrame->data, pFrame->linesize, 0, pFrame->height,
-            rgbData, // ideally should be (uint8_t *[]){image.bits()} but not possible as explained below, QImage lines are at least 32 bit aligned
+            rgbData,
             rgb_linesizes)
         != pFrame->height)
     {
@@ -984,13 +901,7 @@ QImage Video::getQImageFromFrame(const ffmpeg::AVFrame* pFrame, int presentation
         return QImage();
     }
 
-    // we need to copy line by line, as qimage data lines are 32 bit aligned, thus we will (need) leave empty space at the end
-    // https://doc.qt.io/qt-5/qimage.html#scanLine -> here it mentions that each data line is minimum 32 bit aligned : this explains
-    // why it's not possible to have sws_scale directly fill the QImage buffer, because it assumes each output line must
-    // be filled entirely, I've not found a way that makes it "skip the rest of the line" but only output a correct width... !
-    // So doing sws_scale with output data being QImage.bits() works for all source frames that are "by chance" 32 bit aligned, but
-    // not others. Thus, we have another buffer, and copy afterwards to qimage, although this means sws_scale copies, and we copy so it's
-    // two times the same operation...
+    // Copy packed RGB rows into storage owned by QImage. Its scan lines can have padding for 32-bit alignment.
     for (int y = 0; y < pFrame->height; y++)
         memcpy(image.scanLine(y), rgbData[0] + y * 3 * pFrame->width, 3 * pFrame->width);
 
@@ -1005,7 +916,7 @@ QImage Video::getQImageFromFrame(const ffmpeg::AVFrame* pFrame, int presentation
     else if (presentationRotation == 270)
         image = image.transformed(QTransform().rotate(270.0));
 
-    return image; // If fail/error on sws_scale or avpicture_alloc, it will simply be a null image
+    return image;
 }
 
 // ------------------------------------------------------------
