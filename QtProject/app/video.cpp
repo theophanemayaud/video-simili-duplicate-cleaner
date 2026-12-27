@@ -1,6 +1,8 @@
 #include "video.h"
 #include "videodiscovery.h"
 
+#include <QScopeGuard>
+
 #include <cmath>
 #include <memory>
 
@@ -214,12 +216,11 @@ const QString Video::getMetadata(const QString& filename)
     ret = ffmpeg::avformat_open_input(&fmt_ctx, QDir::toNativeSeparators(filename).toStdString().c_str(), NULL, NULL);
     // TODO: get error description with ffmpeg::av_strerror
     if (ret < 0) {
-        avformat_close_input(&fmt_ctx);
         return "could not open input, file is probably broken";
     }
+    const auto closeInput = qScopeGuard([&] { ffmpeg::avformat_close_input(&fmt_ctx); });
     ret = ffmpeg::avformat_find_stream_info(fmt_ctx, NULL);
     if (ret < 0) {
-        avformat_close_input(&fmt_ctx);
         return "could not find stream information";
     }
 #ifdef DEBUG_VIDEO_READING
@@ -246,7 +247,6 @@ const QString Video::getMetadata(const QString& filename)
     // Get ordinary video stream information, excluding cover art and thumbnail streams.
     ret = findVideoStream(fmt_ctx);
     if (ret < 0) { // Didn't find a video stream
-        ffmpeg::avformat_close_input(&fmt_ctx);
         return "could not find a video stream, only audio or others";
     }
     ffmpeg::AVStream* vs = fmt_ctx->streams[ret];             // not necessary, but shorter for next calls
@@ -312,8 +312,6 @@ const QString Video::getMetadata(const QString& filename)
         if (audio_ctx)
             ffmpeg::avcodec_free_context(&audio_ctx);
     }
-
-    ffmpeg::avformat_close_input(&fmt_ctx);
 
     modified = videoFile.lastModified(); // get it at the end so as not to have a date when other infos are empty
     if (videoFile.birthTime().isValid())
@@ -546,21 +544,19 @@ QImage Video::ffmpegLib_captureAt(const int percent, const int ofDuration)
         < 0)
     {
         qDebug() << "Could not open source file " << _filePathName;
-        avformat_close_input(&fmt_ctx);
         return img;
     }
+    const auto closeInput = qScopeGuard([&] { ffmpeg::avformat_close_input(&fmt_ctx); });
 
     /* retrieve stream information */
     if (ffmpeg::avformat_find_stream_info(fmt_ctx, NULL) < 0) {
         qDebug() << "Could not find stream information" << _filePathName;
-        avformat_close_input(&fmt_ctx);
         return img;
     }
 
     const int stream_index = findVideoStream(fmt_ctx);
     if (stream_index < 0) { // Did not find a video stream
         qDebug() << "Could not find a good video stream" << _filePathName;
-        ffmpeg::avformat_close_input(&fmt_ctx);
         return img;
     }
     ffmpeg::AVStream* vs = fmt_ctx->streams[stream_index]; // set shorter reference to video stream of interest
@@ -570,7 +566,6 @@ QImage Video::ffmpegLib_captureAt(const int percent, const int ofDuration)
     if (!codec) {
         qDebug() << "Failed to find video codec " << ffmpeg::avcodec_get_name(vs->codecpar->codec_id) << " for file "
                  << _filePathName;
-        ffmpeg::avformat_close_input(&fmt_ctx);
         return img;
     }
 
@@ -578,24 +573,19 @@ QImage Video::ffmpegLib_captureAt(const int percent, const int ofDuration)
     ffmpeg::AVCodecContext* codec_ctx = ffmpeg::avcodec_alloc_context3(codec);
     if (!codec_ctx) {
         qDebug() << "Failed to allocate the video codec context for file " << _filePathName;
-        // NB here codec context failed to alloc, but next steps will need to free it !
-        ffmpeg::avformat_close_input(&fmt_ctx);
         return img;
     }
+    const auto freeCodec = qScopeGuard([&] { ffmpeg::avcodec_free_context(&codec_ctx); });
 
     /* Copy codec parameters from input stream to codec context */
     if (ffmpeg::avcodec_parameters_to_context(codec_ctx, vs->codecpar) < 0) {
         qDebug() << "Failed to copy codec parameters to decoder context for file" << _filePathName;
-        ffmpeg::avcodec_free_context(&codec_ctx);
-        ffmpeg::avformat_close_input(&fmt_ctx);
         return img;
     }
 
     /* Open the codec */
     if (ffmpeg::avcodec_open2(codec_ctx, codec, NULL /* no options*/) < 0) {
         qDebug() << "Failed to open video codec for file " << _filePathName;
-        ffmpeg::avcodec_free_context(&codec_ctx);
-        ffmpeg::avformat_close_input(&fmt_ctx);
         return img;
     }
 
@@ -603,22 +593,17 @@ QImage Video::ffmpegLib_captureAt(const int percent, const int ofDuration)
     ffmpeg::AVPacket* vPacket = ffmpeg::av_packet_alloc();
     if (!vPacket) {
         qDebug() << "failed to allocated memory for AVPacket for file " << _filePathName;
-        //ffmpeg::av_packet_free(&vPacket); //NB failed to alloc, so don't call yet but next time
-        ffmpeg::avcodec_free_context(&codec_ctx);
-        ffmpeg::avformat_close_input(&fmt_ctx);
         return img;
     }
+    const auto freePacket = qScopeGuard([&] { ffmpeg::av_packet_free(&vPacket); });
 
     /* Allocate a frame */
     ffmpeg::AVFrame* vFrame = ffmpeg::av_frame_alloc();
     if (!vFrame) {
         qDebug() << "failed to allocated memory for frame for file " << _filePathName;
-        //ffmpeg::av_frame_free(&vFrame); // NB failed to alloc, so don't call yet but next time
-        ffmpeg::av_packet_free(&vPacket);
-        ffmpeg::avcodec_free_context(&codec_ctx);
-        ffmpeg::avformat_close_input(&fmt_ctx);
         return img;
     }
+    const auto freeFrame = qScopeGuard([&] { ffmpeg::av_frame_free(&vFrame); });
 
     // Now let's find and read the packets, then frame
     bool readFrame = false;
@@ -683,10 +668,6 @@ QImage Video::ffmpegLib_captureAt(const int percent, const int ofDuration)
         qDebug() << "failed to seek to frame at timestamp "
                  << msToHHMMSS(1000 * wanted_ts * vs->time_base.num / vs->time_base.den) << " for file "
                  << _filePathName;
-        ffmpeg::av_packet_free(&vPacket);
-        ffmpeg::av_frame_free(&vFrame);
-        ffmpeg::avcodec_free_context(&codec_ctx);
-        ffmpeg::avformat_close_input(&fmt_ctx);
         return img;
     }
     while (readFrame == false) {
@@ -708,10 +689,6 @@ QImage Video::ffmpegLib_captureAt(const int percent, const int ofDuration)
             if (failedFrames > FAIL_ON_FRAME_DECODE_NB_FAIL) {
                 qDebug() << "Failed to read frames too many(" << failedFrames << ") times, will stop, for file "
                          << _filePathName;
-                ffmpeg::av_packet_free(&vPacket);
-                ffmpeg::av_frame_free(&vFrame);
-                ffmpeg::avcodec_free_context(&codec_ctx);
-                ffmpeg::avformat_close_input(&fmt_ctx);
                 return img;
             }
             if (ret != AVERROR_EOF) {
@@ -730,10 +707,6 @@ QImage Video::ffmpegLib_captureAt(const int percent, const int ofDuration)
                     qDebug() << "Reached end of file but no matching frame for " << _filePathName;
                 else
                     qDebug() << "Failed to send raw packet to decoder for file " << _filePathName;
-                ffmpeg::av_packet_free(&vPacket);
-                ffmpeg::av_frame_free(&vFrame);
-                ffmpeg::avcodec_free_context(&codec_ctx);
-                ffmpeg::avformat_close_input(&fmt_ctx);
                 return img;
             }
             if (ffmpeg::avcodec_receive_frame(codec_ctx, vFrame) == 0)
@@ -797,10 +770,6 @@ QImage Video::ffmpegLib_captureAt(const int percent, const int ofDuration)
                             qDebug() << "failed to seek to frame at timestamp "
                                      << msToHHMMSS(1000 * wanted_ts * vs->time_base.num / vs->time_base.den)
                                      << " for file " << _filePathName;
-                            ffmpeg::av_packet_free(&vPacket);
-                            ffmpeg::av_frame_free(&vFrame);
-                            ffmpeg::avcodec_free_context(&codec_ctx);
-                            ffmpeg::avformat_close_input(&fmt_ctx);
                             return img;
                         }
                     }
@@ -809,10 +778,6 @@ QImage Video::ffmpegLib_captureAt(const int percent, const int ofDuration)
                     img = getQImageFromFrame(vFrame, capturePresentationRotation);
                     if (img.isNull()) {
                         qDebug() << "Failed to save img for file " << _filePathName;
-                        ffmpeg::av_packet_free(&vPacket);
-                        ffmpeg::av_frame_free(&vFrame);
-                        ffmpeg::avcodec_free_context(&codec_ctx);
-                        ffmpeg::avformat_close_input(&fmt_ctx);
                         return QImage();
                     }
                     readFrame = true;
@@ -832,21 +797,12 @@ QImage Video::ffmpegLib_captureAt(const int percent, const int ofDuration)
                 // TODO : could actually update stream duration because we know it more accurately now !!!
                 qDebug() << "Reached end of file, no more stream packets, found no matching frame for "
                          << _filePathName;
-                ffmpeg::av_packet_free(&vPacket);
-                ffmpeg::av_frame_free(&vFrame);
-                ffmpeg::avcodec_free_context(&codec_ctx);
-                ffmpeg::avformat_close_input(&fmt_ctx);
                 return img;
             }
         }
         ffmpeg::av_packet_unref(vPacket);
         ffmpeg::av_frame_unref(vFrame);
     }
-
-    ffmpeg::av_packet_free(&vPacket);
-    ffmpeg::av_frame_free(&vFrame);
-    ffmpeg::avcodec_free_context(&codec_ctx);
-    ffmpeg::avformat_close_input(&fmt_ctx);
 
     if (img.isNull())
         qDebug() << "ERROR with taking frame function, it is empty but shouldn't be !!! " << _filePathName;
