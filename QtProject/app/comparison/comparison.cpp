@@ -472,58 +472,29 @@ void Comparison::showVideo(const QString& side)
         QStringLiteral("%1\nOpen in file manager").arg(QDir::toNativeSeparators(_videos[thisVideo]->_filePathName)));
 
     QFileInfo videoFile(_videos[thisVideo]->_filePathName);
-    auto* PathName = this->findChild<QLabel*>(side + QStringLiteral("PathName"));
-    PathName->setText(QDir::toNativeSeparators(videoFile.absolutePath()));
-
-    auto* FileSize = this->findChild<QLabel*>(side + QStringLiteral("FileSize"));
-    FileSize->setText(readableFileSize(_videos[thisVideo]->size));
-
-    auto* Duration = this->findChild<QLabel*>(side + QStringLiteral("Duration"));
-    Duration->setText(readableDuration(_videos[thisVideo]->duration));
-
-    auto* Modified = this->findChild<QLabel*>(side + QStringLiteral("Modified"));
-    Modified->setText(_videos[thisVideo]->modified.toString(QStringLiteral("yyyy-MM-dd hh:mm:ss")));
-
-    // File create date
-    if (side == "left") {
-        this->ui->leftFileCreated->setText(
-            _videos[thisVideo]->_fileCreateDate.toString(QStringLiteral("yyyy-MM-dd hh:mm:ss")));
-    }
-    else {
-        this->ui->rightFileCreated->setText(
-            _videos[thisVideo]->_fileCreateDate.toString(QStringLiteral("yyyy-MM-dd hh:mm:ss")));
-    }
-
-    const QString resolutionString =
-        QStringLiteral("%1x%2").arg(_videos[thisVideo]->width).arg(_videos[thisVideo]->height);
-    auto* Resolution = this->findChild<QLabel*>(side + QStringLiteral("Resolution"));
-    Resolution->setText(resolutionString);
-
-    auto* FrameRate = this->findChild<QLabel*>(side + QStringLiteral("FrameRate"));
-    const double fps = _videos[thisVideo]->framerate;
-    if (fps == 0.0)
-        FrameRate->clear();
-    else
-        FrameRate->setText(QStringLiteral("%1 FPS").arg(fps));
-
-    auto* BitRate = this->findChild<QLabel*>(side + QStringLiteral("BitRate"));
-    BitRate->setText(readableBitRate(_videos[thisVideo]->bitrate));
-
-    auto* Codec = this->findChild<QLabel*>(side + QStringLiteral("Codec"));
-    Codec->setText(_videos[thisVideo]->codec);
-
-    auto* Audio = this->findChild<QLabel*>(side + QStringLiteral("Audio"));
-    Audio->setText(_videos[thisVideo]->audio);
-
-    auto* GpsCoordinatesLabel = this->findChild<QLabel*>(side + QStringLiteral("GpsCoordinates"));
-    GpsCoordinatesLabel->setText(
-        _videos[thisVideo]->meta.gpsCoordinates); // set even when empty to clear previous comparison
+    const auto& video = *_videos[thisVideo];
+    const auto setField = [this, &side](const QString& field, const QString& value) {
+        findChild<QLabel*>(side + field)->setText(value);
+    };
+    const auto dateFormat = QStringLiteral("yyyy-MM-dd hh:mm:ss");
+    setField(QStringLiteral("PathName"), QDir::toNativeSeparators(videoFile.absolutePath()));
+    setField(QStringLiteral("FileSize"), readableFileSize(video.size));
+    setField(QStringLiteral("Duration"), readableDuration(video.duration));
+    setField(QStringLiteral("Modified"), video.modified.toString(dateFormat));
+    setField(QStringLiteral("FileCreated"), video._fileCreateDate.toString(dateFormat));
+    setField(QStringLiteral("Resolution"), QStringLiteral("%1x%2").arg(video.width).arg(video.height));
+    setField(QStringLiteral("FrameRate"),
+             video.framerate == 0.0 ? QString() : QStringLiteral("%1 FPS").arg(video.framerate));
+    setField(QStringLiteral("BitRate"), readableBitRate(video.bitrate));
+    setField(QStringLiteral("Codec"), video.codec);
+    setField(QStringLiteral("Audio"), video.audio);
+    setField(QStringLiteral("GpsCoordinates"), video.meta.gpsCoordinates);
 
     auto* metadata = this->findChild<QTextEdit*>(QStringLiteral("textEdit_%1Metadata").arg(side));
     if (metadata) {
         metadata->clear();
-        for (auto it = _videos[thisVideo]->meta.additionalMetadata.cbegin();
-             it != _videos[thisVideo]->meta.additionalMetadata.cend(); ++it)
+        const auto& fields = video.meta.additionalMetadata;
+        for (auto it = fields.cbegin(); it != fields.cend(); ++it)
             metadata->append(QStringLiteral("%1: %2").arg(it.key(), it.value()));
     }
 }
@@ -612,136 +583,51 @@ QString Comparison::readableBitRate(const double& kbps) const
 
 void Comparison::highlightBetterProperties() const
 {
-    ui->leftFileSize->setStyleSheet(QString(""));
-    ui->rightFileSize->setStyleSheet(QString("")); //both filesizes within 100 kB
-    if (qAbs(_videos[_leftVideo]->size - _videos[_rightVideo]->size) <= FILE_SIZE_BYTES_DIFF_STILL_EQUALS) {
-        ui->leftFileSize->setStyleSheet(TEXT_STYLE_ORANGE);
-        ui->rightFileSize->setStyleSheet(TEXT_STYLE_ORANGE);
-    }
-    else if (_videos[_leftVideo]->size > _videos[_rightVideo]->size)
-        ui->leftFileSize->setStyleSheet(TEXT_STYLE_GREEN);
-    else if (_videos[_leftVideo]->size < _videos[_rightVideo]->size)
-        ui->rightFileSize->setStyleSheet(TEXT_STYLE_GREEN);
+    const auto& left = *_videos[_leftVideo];
+    const auto& right = *_videos[_rightVideo];
 
-    ui->leftDuration->setStyleSheet(QString(""));
-    ui->rightDuration->setStyleSheet(QString("")); //both runtimes within 1 second
-    if (qAbs(_videos[_leftVideo]->duration - _videos[_rightVideo]->duration) <= VIDEO_DURATION_STILL_EQUALS_MS) {
-        ui->leftDuration->setStyleSheet(TEXT_STYLE_ORANGE);
-        ui->rightDuration->setStyleSheet(TEXT_STYLE_ORANGE);
-    }
-    else if (_videos[_leftVideo]->duration > _videos[_rightVideo]->duration)
-        ui->leftDuration->setStyleSheet(TEXT_STYLE_GREEN);
-    else if (_videos[_leftVideo]->duration < _videos[_rightVideo]->duration)
-        ui->rightDuration->setStyleSheet(TEXT_STYLE_GREEN);
+    const auto compareNumber = [](QLabel* lhs, QLabel* rhs, auto a, auto b, auto tolerance) {
+        const bool tied = qAbs(a - b) <= tolerance;
+        lhs->setStyleSheet(tied ? TEXT_STYLE_ORANGE : a > b ? TEXT_STYLE_GREEN : QString());
+        rhs->setStyleSheet(tied ? TEXT_STYLE_ORANGE : b > a ? TEXT_STYLE_GREEN : QString());
+    };
+    compareNumber(ui->leftFileSize, ui->rightFileSize, left.size, right.size, FILE_SIZE_BYTES_DIFF_STILL_EQUALS);
+    compareNumber(ui->leftDuration, ui->rightDuration, left.duration, right.duration, VIDEO_DURATION_STILL_EQUALS_MS);
+    compareNumber(ui->leftBitRate, ui->rightBitRate, left.bitrate, right.bitrate, BITRATE_DIFF_STILL_EQUAL_kbs);
+    compareNumber(ui->leftFrameRate, ui->rightFrameRate, left.framerate, right.framerate, 0.1);
+    compareNumber(ui->leftResolution, ui->rightResolution, left.width * left.height, right.width * right.height, 0);
 
-    ui->leftBitRate->setStyleSheet(QString(""));
-    ui->rightBitRate->setStyleSheet(QString(""));
-    if (qAbs(_videos[_leftVideo]->bitrate - _videos[_rightVideo]->bitrate)
-        <= BITRATE_DIFF_STILL_EQUAL_kbs) //leave some margin due to decoding error
-    {
-        ui->leftBitRate->setStyleSheet(TEXT_STYLE_ORANGE);
-        ui->rightBitRate->setStyleSheet(TEXT_STYLE_ORANGE);
-    }
-    else if (_videos[_leftVideo]->bitrate > _videos[_rightVideo]->bitrate)
-        ui->leftBitRate->setStyleSheet(TEXT_STYLE_GREEN);
-    else if (_videos[_leftVideo]->bitrate < _videos[_rightVideo]->bitrate)
-        ui->rightBitRate->setStyleSheet(TEXT_STYLE_GREEN);
+    const auto preferEarlier = [](QLabel* lhs, QLabel* rhs, const QDateTime& a, const QDateTime& b) {
+        lhs->setStyleSheet(a == b ? TEXT_STYLE_ORANGE : a < b ? TEXT_STYLE_GREEN : QString());
+        rhs->setStyleSheet(a == b ? TEXT_STYLE_ORANGE : b < a ? TEXT_STYLE_GREEN : QString());
+    };
+    preferEarlier(ui->leftModified, ui->rightModified, left.modified, right.modified);
+    preferEarlier(ui->leftFileCreated, ui->rightFileCreated, left._fileCreateDate, right._fileCreateDate);
 
-    ui->leftFrameRate->setStyleSheet(QString(""));
-    ui->rightFrameRate->setStyleSheet(QString("")); //both framerates within 0.1 fps
-    if (qAbs(_videos[_leftVideo]->framerate - _videos[_rightVideo]->framerate) <= 0.1) {
-        ui->leftFrameRate->setStyleSheet(TEXT_STYLE_ORANGE);
-        ui->rightFrameRate->setStyleSheet(TEXT_STYLE_ORANGE);
-    }
-    else if (_videos[_leftVideo]->framerate > _videos[_rightVideo]->framerate)
-        ui->leftFrameRate->setStyleSheet(TEXT_STYLE_GREEN);
-    else if (_videos[_leftVideo]->framerate < _videos[_rightVideo]->framerate)
-        ui->rightFrameRate->setStyleSheet(TEXT_STYLE_GREEN);
+    const auto compareCodec = [](QLabel* lhs, QLabel* rhs, const QString& a, const QString& b) {
+        const auto style = a.localeAwareCompare(b) == 0 ? TEXT_STYLE_ORANGE : QString();
+        lhs->setStyleSheet(style);
+        rhs->setStyleSheet(style);
+    };
+    compareCodec(ui->leftCodec, ui->rightCodec, left.codec, right.codec);
+    compareCodec(ui->leftAudio, ui->rightAudio, left.audio, right.audio);
 
-    // Set file modified date
-    ui->leftModified->setStyleSheet(QString(""));
-    ui->rightModified->setStyleSheet(QString(""));
-    if (_videos[_leftVideo]->modified == _videos[_rightVideo]->modified) {
-        ui->leftModified->setStyleSheet(TEXT_STYLE_ORANGE);
-        ui->rightModified->setStyleSheet(TEXT_STYLE_ORANGE);
-    }
-    else if (_videos[_leftVideo]->modified < _videos[_rightVideo]->modified)
-        ui->leftModified->setStyleSheet(TEXT_STYLE_GREEN);
-    else if (_videos[_leftVideo]->modified > _videos[_rightVideo]->modified)
-        ui->rightModified->setStyleSheet(TEXT_STYLE_GREEN);
-
-    // Set file create date (earlier is better, ie green)
-    ui->leftFileCreated->setStyleSheet(QString(""));
-    ui->rightFileCreated->setStyleSheet(QString(""));
-    if (_videos[_leftVideo]->_fileCreateDate == _videos[_rightVideo]->_fileCreateDate) {
-        ui->leftFileCreated->setStyleSheet(TEXT_STYLE_ORANGE);
-        ui->rightFileCreated->setStyleSheet(TEXT_STYLE_ORANGE);
-    }
-    else if (_videos[_leftVideo]->_fileCreateDate < _videos[_rightVideo]->_fileCreateDate)
-        ui->leftFileCreated->setStyleSheet(TEXT_STYLE_GREEN);
-    else if (_videos[_leftVideo]->_fileCreateDate > _videos[_rightVideo]->_fileCreateDate)
-        ui->rightFileCreated->setStyleSheet(TEXT_STYLE_GREEN);
-
-    // Set resolution
-    ui->leftResolution->setStyleSheet(QString(""));
-    ui->rightResolution->setStyleSheet(QString(""));
-
-    if (_videos[_leftVideo]->width * _videos[_leftVideo]->height
-        == _videos[_rightVideo]->width * _videos[_rightVideo]->height)
-    {
-        ui->leftResolution->setStyleSheet(TEXT_STYLE_ORANGE);
-        ui->rightResolution->setStyleSheet(TEXT_STYLE_ORANGE);
-    }
-    else if (_videos[_leftVideo]->width * _videos[_leftVideo]->height
-             > _videos[_rightVideo]->width * _videos[_rightVideo]->height)
-        ui->leftResolution->setStyleSheet(TEXT_STYLE_GREEN);
-    else if (_videos[_leftVideo]->width * _videos[_leftVideo]->height
-             < _videos[_rightVideo]->width * _videos[_rightVideo]->height)
-        ui->rightResolution->setStyleSheet(TEXT_STYLE_GREEN);
-
-    // show if video codecs are the same
-    ui->leftCodec->setStyleSheet("");
-    ui->rightCodec->setStyleSheet("");
-    if (_videos[_leftVideo]->codec.localeAwareCompare(_videos[_rightVideo]->codec) == 0) {
-        ui->leftCodec->setStyleSheet(TEXT_STYLE_ORANGE);
-        ui->rightCodec->setStyleSheet(TEXT_STYLE_ORANGE);
-    }
-
-    // show if audio codecs are the same
-    ui->leftAudio->setStyleSheet("");
-    ui->rightAudio->setStyleSheet("");
-    if (_videos[_leftVideo]->audio.localeAwareCompare(_videos[_rightVideo]->audio) == 0) {
-        ui->leftAudio->setStyleSheet(TEXT_STYLE_ORANGE);
-        ui->rightAudio->setStyleSheet(TEXT_STYLE_ORANGE);
-    }
-
-    auto showGps = false;
-    if (!this->ui->leftGpsCoordinates->text().isEmpty() || !this->ui->rightGpsCoordinates->text().isEmpty())
-        showGps = true; // as soon as one has gps, show the data and labels for both
-    this->ui->labelLeftGps->setVisible(showGps);
-    this->ui->leftGpsCoordinates->setVisible(showGps);
-    this->ui->labelRightGps->setVisible(showGps);
-    this->ui->rightGpsCoordinates->setVisible(showGps);
-    // now hightligh if only one has gps coordinates
-    ui->leftGpsCoordinates->setStyleSheet(QString(""));
-    ui->rightGpsCoordinates->setStyleSheet(QString(""));
-    if (!ui->leftGpsCoordinates->text().isEmpty() && ui->rightGpsCoordinates->text().isEmpty())
-        ui->leftGpsCoordinates->setStyleSheet(TEXT_STYLE_GREEN);
-    else if (ui->leftGpsCoordinates->text().isEmpty() && !ui->rightGpsCoordinates->text().isEmpty())
-        ui->rightGpsCoordinates->setStyleSheet(TEXT_STYLE_GREEN);
+    const bool leftGps = !ui->leftGpsCoordinates->text().isEmpty();
+    const bool rightGps = !ui->rightGpsCoordinates->text().isEmpty();
+    const bool showGps = leftGps || rightGps;
+    ui->labelLeftGps->setVisible(showGps);
+    ui->leftGpsCoordinates->setVisible(showGps);
+    ui->labelRightGps->setVisible(showGps);
+    ui->rightGpsCoordinates->setVisible(showGps);
+    ui->leftGpsCoordinates->setStyleSheet(leftGps && !rightGps ? TEXT_STYLE_GREEN : QString());
+    ui->rightGpsCoordinates->setStyleSheet(rightGps && !leftGps ? TEXT_STYLE_GREEN : QString());
 }
 
 void Comparison::updateUI()
 {
-    if (ui->leftPathName->text() == ui->rightPathName->text()) //gray out move button if both videos in same folder
-    {
-        ui->leftMove->setDisabled(true);
-        ui->rightMove->setDisabled(true);
-    }
-    else {
-        ui->leftMove->setDisabled(false);
-        ui->rightMove->setDisabled(false);
-    }
+    const bool sameFolder = ui->leftPathName->text() == ui->rightPathName->text();
+    ui->leftMove->setDisabled(sameFolder);
+    ui->rightMove->setDisabled(sameFolder);
 
     if (this->_prefs.comparisonMode() == Prefs::_PHASH)
         ui->identicalBits->setText(QString("%1/64 same bits").arg(_phashSimilarity));
