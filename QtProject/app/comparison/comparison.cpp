@@ -79,33 +79,15 @@ Comparison::Comparison(const QVector<Video*>& videosParam, Prefs& prefsParam, co
     ui->trashedFiles->setVisible(false);                        // hide until at least one file is deleted
     ui->totalVideos->setText(QString::number(_maxComparisons)); // all possible combinations
 
-    // hide as not implemented yet
-    // Auto trash based on folder settings
-    ui->label_folderSettingsChoice->setVisible(false);
-    ui->label_folderSettingsChoice_Description->setVisible(false);
-    ui->pushButton_folderSettingsChoiceAutoTrash->setVisible(false);
-    // Settings for important folders
-    ui->label_importantFolders->setVisible(false);
-    ui->label_importantFoldersDescript->setVisible(false);
-    ui->importantFoldersListWidget->setVisible(false);
-    ui->pushButton_importantFoldersAdd->setVisible(false);
-
-    // important and locked folders list stuff
-    ui->pushButton_importantFoldersAdd->setIcon(
-        ui->pushButton_importantFoldersAdd->style()->standardIcon(QStyle::SP_DirOpenIcon));
     setAcceptDrops(true); // drag and drop events for locked folders list
     loadLockedFolderFromPrefs();
     ui->lockedFolderButton->setIcon(ui->lockedFolderButton->style()->standardIcon(QStyle::SP_DirOpenIcon));
-    connect(ui->importantFoldersListWidget, SIGNAL(customContextMenuRequested(QPoint)), this,
-            SLOT(showImportantFolderContextMenu(QPoint)));
     connect(ui->lockedFolderslistWidget, SIGNAL(customContextMenuRequested(QPoint)), this,
             SLOT(showLockedFolderContextMenu(QPoint)));
-    // (pressing DEL activates the slots only when list widget has focus)
-    QShortcut* importantFoldersShortcut =
-        new QShortcut(QKeySequence(Qt::Key_Delete), ui->importantFoldersListWidget); // doesn't seem to work...
-    connect(importantFoldersShortcut, SIGNAL(activated()), this, SLOT(eraseImportantFolderItem()));
-    QShortcut* lockedFoldersShortcut = new QShortcut(QKeySequence(Qt::Key_Delete), ui->importantFoldersListWidget);
-    connect(lockedFoldersShortcut, SIGNAL(activated()), this, SLOT(eraseLockedFolderItem()));
+
+    auto* removeLock = new QShortcut(QKeySequence(Qt::Key_Delete), ui->lockedFolderslistWidget);
+    removeLock->setContext(Qt::WidgetShortcut);
+    connect(removeLock, &QShortcut::activated, this, &Comparison::eraseLockedFolderItem);
 
     //delete right, left, and go right, left shortcuts
     QShortcut* rightDelShortcut = new QShortcut(QKeySequence(QKeySequence::MoveToNextChar), ui->tabManual);
@@ -1430,16 +1412,13 @@ void Comparison::showLockedFolderContextMenu(const QPoint& pos)
 
 void Comparison::eraseLockedFolderItem()
 {
-    QStringList lockedFolders = this->_prefs.lockedFoldersList();
-    // If multiple selection is on, we need to erase all selected items
-    for (int i = 0; i < ui->lockedFolderslistWidget->selectedItems().size(); ++i) {
-        // Get curent item on selected row
-        QListWidgetItem* item = ui->lockedFolderslistWidget->takeItem(ui->lockedFolderslistWidget->currentRow());
-        // And remove it
-        lockedFolders.removeAll(item->text());
-        delete item;
-    }
-    this->_prefs.lockedFoldersList(lockedFolders);
+    auto* list = ui->lockedFolderslistWidget;
+    qDeleteAll(list->selectedItems());
+
+    QStringList lockedFolders;
+    for (int row = 0; row < list->count(); ++row)
+        lockedFolders.append(list->item(row)->text());
+    _prefs.lockedFoldersList(lockedFolders);
 }
 
 void Comparison::clearLockedFolderList()
@@ -1884,50 +1863,6 @@ int Comparison::whichFilenameContainsTheOther(QString leftFileNamepath, QString 
 
 // ------------------ End of : Automatic video deletion functions ------------------
 // ---------------------------------------------------------------------------------
-
-void Comparison::on_pushButton_importantFoldersAdd_clicked()
-{
-    const QString dir =
-        QFileDialog::getExistingDirectory(ui->pushButton_importantFoldersAdd, QByteArrayLiteral("Open folder"),
-                                          QStandardPaths::standardLocations(QStandardPaths::MoviesLocation)
-                                              .first() /*defines where the chooser opens at*/,
-                                          QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
-    if (dir.isEmpty()) //empty because error or none chosen in dialog
-        return;
-    ui->importantFoldersListWidget->addItem(dir);
-    ui->importantFoldersListWidget->setFocus();
-}
-
-void Comparison::eraseImportantFolderItem()
-{
-    // If multiple selection is on, we need to erase all selected items
-    for (int i = 0; i < ui->importantFoldersListWidget->selectedItems().size(); ++i) {
-        // Get curent item on selected row
-        QListWidgetItem* item = ui->importantFoldersListWidget->takeItem(ui->importantFoldersListWidget->currentRow());
-        // And remove it
-        delete item;
-    }
-}
-
-void Comparison::clearImportantFolderList()
-{
-    ui->importantFoldersListWidget->clear();
-}
-
-void Comparison::showImportantFolderContextMenu(const QPoint& pos)
-{
-    // Handle global position
-    QPoint globalPos = ui->importantFoldersListWidget->mapToGlobal(pos);
-
-    // Create menu and insert some actions
-    QMenu myMenu;
-    myMenu.addAction("Delete selection", this, SLOT(eraseImportantFolderItem()));
-    myMenu.addAction("Add new", this, SLOT(on_importantFolderButton_clicked()));
-    myMenu.addAction("Clear all", this, SLOT(clearImportantFolderList()));
-
-    // Show context menu at handling position
-    myMenu.exec(globalPos);
-}
 
 void Comparison::displayApplePhotosAlbumDeletionMessage()
 {
