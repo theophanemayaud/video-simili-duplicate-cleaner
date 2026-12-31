@@ -39,9 +39,6 @@ MainWindow::MainWindow() : ui(new Ui::MainWindow)
             173); // error code as per apple guideline https://developer.apple.com/library/archive/releasenotes/General/ValidateAppStoreReceipt/Chapters/ValidateLocally.html#//apple_ref/doc/uid/TP40010573-CH1-SW21
     }
 #endif
-#elif defined(Q_OS_WIN)
-    //Might want to so something here, maybe with Qt purchasing library with "app" keyword... ?
-    // https://doc.qt.io/qt-5/qtpurchasing-windowsstore.html
 #endif
 
     deleteTemporaryFiles();
@@ -140,8 +137,6 @@ void MainWindow::loadExtensions()
     addStatusMessage(displayExtensions.join(u' '));
 }
 
-// ---------------------------------------------------------------------------------------------
-// -----------------------START: add scan locations  -------------------------------------------
 void MainWindow::on_browseFolders_clicked()
 {
     QString dir = this->_prefs.browseFoldersLastPath();
@@ -183,8 +178,6 @@ void MainWindow::on_browseApplePhotos_clicked()
     ui->directoryBox->setFocus();
     this->_prefs.browseApplePhotosLastPath(QFileInfo(path).absolutePath());
 }
-// ----------------------- END: add scan locations ---------------------------------------------
-// ---------------------------------------------------------------------------------------------
 
 void MainWindow::on_directoryBox_textChanged(const QString& arg1)
 {
@@ -379,14 +372,12 @@ void MainWindow::processVideos()
         return;
     }
 
-    // Process videos using QtConcurrent
     // for reproduceability and easier user experience, we want to process videos in alphabetical order
     QStringList sortedVids = QStringList(_everyVideo.begin(), _everyVideo.end());
     sortedVids.sort(Qt::CaseInsensitive);
 
     QVector<QFuture<Video::ProcessingResult>> activeFutures;
 
-    // Submit videos to QtConcurrent which uses global thread pool, by default threads set to number of cores
     int maxParallelTasks = QThreadPool::globalInstance()->maxThreadCount();
     if (maxParallelTasks <= 1) { // if set to 1, qt was probably unable to detect the number of cores
         maxParallelTasks = 4;
@@ -394,15 +385,12 @@ void MainWindow::processVideos()
     }
     else
         addStatusMessage(QString("Using %1 threads for video processing.").arg(maxParallelTasks));
-    // maxParallelTasks = 1; // for local debugging if parallelism is causing issues
 
     for (auto& vidIter : sortedVids) {
-        // Wait if we have too many active tasks
         while (activeFutures.size() >= 2 * maxParallelTasks)
         { // double to schedule some tasks in advance so QT can immediately run them when a thread frees up
             if (this->_stopVideoProcessing)
                 break;
-            // Check completed futures and process their results
             for (int i = activeFutures.size() - 1; i >= 0; --i) { // reverse iteration as we remove in place from list
                 if (activeFutures[i].isFinished()) {
                     Video::ProcessingResult result = activeFutures.takeAt(i).result();
@@ -419,7 +407,6 @@ void MainWindow::processVideos()
         if (this->_stopVideoProcessing)
             break;
 
-        // Create video and submit for processing
         Video* video = new Video(_prefs, vidIter);
         QFuture<Video::ProcessingResult> future = QtConcurrent::run([video]() { return video->process(); });
         activeFutures.append(future);
@@ -427,11 +414,9 @@ void MainWindow::processVideos()
         QApplication::processEvents();
     }
 
-    // Wait for all remaining futures to complete
     QProgressDialog progress("Waiting for video(s) still processing", QString(), 0, activeFutures.size(), this);
     progress.setWindowModality(Qt::WindowModal);
 
-    // Process remaining futures
     // Start timer so that if it takes too long, we simply ignore the remaining ones
     // Leading to a small memory leak, but it's not a big deal as it's only a few videos.
     QElapsedTimer timer;
@@ -481,11 +466,6 @@ void MainWindow::videoSummary()
         addStatusMessage(QStringLiteral("\n\r%1 intact video(s) out of %2 total")
                              .arg(_prefs._numberOfVideos)
                              .arg(_everyVideo.count()));
-        //Following prints are not necessary as it already prints each error as it happens.
-        //        addStatusMessage(QStringLiteral("\nThe following %1 video(s) could not be added due to errors:")
-        //                         .arg(_rejectedVideos.count()));
-        //        for(const auto &filename : _rejectedVideos)
-        //            addStatusMessage(filename);
     }
     _rejectedVideos.clear();
 }
@@ -503,12 +483,10 @@ void MainWindow::addStatusMessage(const QString& message) const
                                       QDateTime::currentDateTime().toString("yyyy-MM-dd hh_mm")));
         static QTextStream logStream;
         if (!logFile.isOpen()) {
-            // Open the file in Append mode and keep it open
             if (!logFile.open(QIODevice::Append | QIODevice::Text)) {
                 ui->statusBox->append("Failed to open log file");
             }
             else {
-                // Initialize the QTextStream using the open file
                 logStream.setDevice(&logFile);
             }
         }
@@ -645,12 +623,8 @@ void MainWindow::on_actionContact_triggered()
     QDesktopServices::openUrl(QUrl("https://github.com/theophanemayaud/video-simili-duplicate-cleaner/discussions"));
 }
 
-// ----------------------------------------------------------------------------
-// ------------------- BEGIN: File deletion configuration methods -----------
 void MainWindow::on_actionChange_trash_folder_triggered()
 {
-    // initially, files will be moved to trash. With this button, another folder can be selected
-    // into which to move files upon removal, instead of trash.
     const auto standardVideosFolders = QStandardPaths::standardLocations(QStandardPaths::MoviesLocation);
     QString dir = QFileDialog::getExistingDirectory(
         ui->browseFolders, QByteArrayLiteral("Open folder"),
@@ -666,7 +640,6 @@ void MainWindow::on_actionChange_trash_folder_triggered()
         return;
     }
     _prefs.customTrashFolder(QDir(dir));
-    // we successfully set custom trash location
     _prefs.delMode = Prefs::CUSTOM_TRASH;
     updateTrashActions();
 }
@@ -680,8 +653,6 @@ void MainWindow::on_actionEnable_direct_deletion_instead_of_trash_triggered()
 
 void MainWindow::on_actionRestoreMoveToTrash_triggered()
 {
-    // A  click on this button restores the default "trash" as "move to trash" destination
-    // here we must restore the default "move to trash" behavior
     _prefs.delMode = Prefs::STANDARD_TRASH;
     _prefs.clearCustomTrashFolder();
     updateTrashActions();
@@ -710,11 +681,7 @@ void MainWindow::restoreCustomTrashFolder()
     _prefs.delMode = Prefs::CUSTOM_TRASH;
     updateTrashActions();
 }
-// ------------------- END: File deletion configuration methods -----------
-// ------------------------------------------------------------------------
 
-// ----------------------------------------------------------------------------
-// ------------------- BEGIN: Error video handling configuration methods ------
 void MainWindow::updateErrorVideoActions()
 {
     const bool moveErrorVideos = _prefs.errorVideoMode() == Prefs::MOVE_ERROR_VIDEOS;
@@ -814,25 +781,20 @@ void MainWindow::moveErrorVideoToSelectedFolder(const QString& filePathName)
         QString("Moved error video %1 to %2")
             .arg(QDir::toNativeSeparators(filePathName), QDir::toNativeSeparators(newFileInfo.absoluteFilePath())));
 }
-// ------------------- END: Error video configuration methods -----------
-// ----------------------------------------------------------------------------
 
 void MainWindow::on_actionDelete_log_files_triggered()
 {
     QDir logsFolder = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
-    // Check if the directory exists
     if (!logsFolder.exists()) {
         addStatusMessage(QString("Logs folder does not exist: %1").arg(logsFolder.absolutePath()));
         return;
     }
 
-    // List all .txt files in the cache folder
     QStringList txtFiles = logsFolder.entryList(QStringList() << "*.vsdc.logs.txt", QDir::Files);
 
     if (txtFiles.isEmpty())
         addStatusMessage(QString("No log files found in logs folder: %1").arg(logsFolder.absolutePath()));
 
-    // Loop through the list of .txt files and delete them
     for (const QString& fileName : txtFiles) {
         QString filePath = logsFolder.absoluteFilePath(fileName); // Get the full file path
         if (QFile::remove(filePath))
@@ -861,8 +823,6 @@ void MainWindow::on_actionOpen_logs_folder_triggered()
 #endif
 }
 
-// ----------------------------------------------------------------------------
-// ------------------- BEGIN: Scan settings -----------------------------------
 void MainWindow::setComparisonMode(const int& mode)
 { // slot used from comparison.cpp to stay in sync
     this->_prefs.comparisonMode(static_cast<Prefs::VisualComparisonModes>(mode));
@@ -947,5 +907,3 @@ void MainWindow::setUseCacheOption(Prefs::USE_CACHE_OPTION opt)
         break;
     }
 }
-// ------------------- END: Scan settings -------------------------------------
-// ----------------------------------------------------------------------------

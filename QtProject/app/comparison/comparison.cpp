@@ -89,7 +89,6 @@ Comparison::Comparison(const QVector<Video*>& videosParam, Prefs& prefsParam, co
     removeLockedFolderShortcut->setContext(Qt::WidgetShortcut);
     connect(removeLockedFolderShortcut, &QShortcut::activated, this, &Comparison::eraseLockedFolderItem);
 
-    //delete right, left, and go right, left shortcuts
     QShortcut* rightDelShortcut = new QShortcut(QKeySequence(QKeySequence::MoveToNextChar), ui->tabManual);
     connect(rightDelShortcut, SIGNAL(activated()), this, SLOT(on_rightDelete_clicked()));
     QShortcut* leftDelShortcut = new QShortcut(QKeySequence(QKeySequence::MoveToPreviousChar), ui->tabManual);
@@ -114,13 +113,7 @@ Comparison::Comparison(const QVector<Video*>& videosParam, Prefs& prefsParam, co
     applySortOrder();
 }
 
-// NB Sort order impacts auto deletion as they can assume sorting by size with left video being biggest
-// All three auto delete modes are compatible with any sort order though:
-// - Identical files: on_identicalFilesAutoTrash_clicked() keeps a random one which is ok as they're identical
-// - Keep bigest: on_autoDelOnlySizeDiffersButton_clicked() keeps the biggest one which is ok as it's the point
-// - Keep by date:
-//     on_pushButton_onlyTimeDiffersAutoTrash_clicked
-//     keeps the earliest/latest one as selected by user
+// Sorting can change which copy survives when the identical-files rule has no filename preference.
 void Comparison::initSortOrder()
 {
     switch (_prefs.sortCriterion()) {
@@ -157,7 +150,6 @@ void Comparison::onSortOrderChanged(int index)
 
 void Comparison::applySortOrder()
 {
-    // Idea for later: we could re order in place if background scan is complete
     _backgroundDiscovery->stop();
     switch (_prefs.sortCriterion()) {
     case Prefs::SortCriterion::BySizeDescending:
@@ -189,7 +181,6 @@ Comparison::~Comparison()
     delete ui;
 }
 
-// todo should be made const and run in background from mainwindow
 int Comparison::reportMatchingVideos()
 {
     int64_t combinedFilesize = 0;
@@ -663,23 +654,11 @@ int Comparison::progressBarValue(int64_t comparisons) const
     // For large file counts, scale down to fit within int range
     if (_maxComparisons <= INT_MAX)
         return (int)comparisons;
-    // Scale down proportionally to fit in int range
     return int((double(INT_MAX) / _maxComparisons) * comparisons);
 }
 
 void Comparison::seekFromSliderPosition(int sliderValue)
 {
-    // we want to resume from the theoretical pair at "position",
-    // video 1: compared to video 2, 3, 4, 5
-    // video 2: compared to video 3, 4, 5
-    // video 3: compared to video 4, 5
-    // video 4: compared to video 5
-    // Overal 5 videos means 5*(5-1)/2 = 5*4/2 = 10 possible pairs
-
-    // total comparisons n * (n-1) / 2
-    // remaining comparisons at vid a: a * (a-1) / 2, with other video being from 1 to total - a - 1
-    // want to find a such that x within the range of [a * (a-1) / 2 to (a+1) * (a+1-1) / 2 [
-    // can do with binary search
     if (_prefs._numberOfVideos < 2 || _videos.size() < 2)
         return;
 
@@ -780,7 +759,6 @@ void Comparison::deleteVideo(const int& side, const bool auto_trash_mode)
     const QString filename = _videos[side]->_filePathName;
     const QString onlyFilename = filename.right(filename.length() - filename.lastIndexOf("/") - 1);
 
-    // find if it is the elft or right video in ui to tell used in trash confirmation
     QString videoSide = "left";
     if (side == _rightVideo)
         videoSide = "right";
@@ -858,7 +836,6 @@ void Comparison::deleteVideo(const int& side, const bool auto_trash_mode)
                                         QFileInfo(filename).completeBaseName() + "-"
                                             + QUuid::createUuid().toString().remove("{").remove("}") + "."
                                             + QFileInfo(filename).suffix());
-                // rename actually moves to new path !
                 if (!QFile(filename).rename(newFileInfo.absoluteFilePath())) {
                     if (!auto_trash_mode)
                         QMessageBox::information(this, "",
@@ -1077,7 +1054,6 @@ void Comparison::on_swapFilenames_clicked() const
     ui->rightFileName->setText(newRightFilename);
 
     // remove both from cache, otherwise they will be stored in the cache inverted from their full path names
-    // TODO : could just rename them in the cache... ?
     Db cache(_prefs.cacheFilePathName()); // opening connexion to database
     cache.removeVideo(oldLeftFilename);
     cache.removeVideo(oldRightFilename);
@@ -1159,7 +1135,6 @@ void Comparison::wheelEvent(QWheelEvent* event)
     else
         return;
 
-    // THEO : pixmap()->xxx didn't seem to work, as imagePtr is a pointer but imagePtr->pixmap() returns the object directly and not a pointer
     const int wmax = imagePtr->mapToGlobal(QPoint(imagePtr->pixmap().width(), 0)).x();          //image right edge
     const int hmax = imagePtr->mapToGlobal(QPoint(0, imagePtr->pixmap().height())).y();         //image bottom edge
     const double ratiox = 1 - static_cast<double>(wmax - pos.x()) / imagePtr->pixmap().width(); //mouse pos inside image
@@ -1195,7 +1170,6 @@ void Comparison::wheelEvent(QWheelEvent* event)
         return;
     }
 
-    // THEO : event.delta() stopped working as of QT 5.15, need to use either pixel or angleDelta (check later if y is the correct logic to do here)
     if (event->angleDelta().y() > 0 && _zoomLevel < 10) //mouse wheel up
         _zoomLevel = _zoomLevel * 2;
     if (event->angleDelta().y() < 0 && _zoomLevel > 1) //mouse wheel down
@@ -1214,9 +1188,6 @@ void Comparison::wheelEvent(QWheelEvent* event)
     ui->rightImage->setPixmap(
         pix.scaled(ui->rightImage->width(), ui->rightImage->height(), Qt::KeepAspectRatio, Qt::FastTransformation));
 }
-
-// ------------------------------------------------------------------------
-// ------------------ Locked folders functions ----------------------------
 
 void Comparison::loadLockedFolderFromPrefs()
 {
@@ -1283,16 +1254,13 @@ bool Comparison::isFileInProtectedFolder(const QString filePathName) const
 
 void Comparison::showLockedFolderContextMenu(const QPoint& pos)
 {
-    // Handle global position
     QPoint globalPos = ui->lockedFolderslistWidget->mapToGlobal(pos);
 
-    // Create menu and insert some actions
     QMenu myMenu;
     myMenu.addAction("Delete selection", this, SLOT(eraseLockedFolderItem()));
     myMenu.addAction("Add new", this, SLOT(on_lockedFolderButton_clicked()));
     myMenu.addAction("Clear all", this, SLOT(clearLockedFolderList()));
 
-    // Show context menu at handling position
     myMenu.exec(globalPos);
 }
 
@@ -1312,12 +1280,6 @@ void Comparison::clearLockedFolderList()
     this->_prefs.lockedFoldersList(QStringList());
     ui->lockedFolderslistWidget->clear();
 }
-
-// ------------------ End of : Locked folders functions -------------------
-// ------------------------------------------------------------------------
-
-// ------------------------------------------------------------------------
-// ------------------ Automatic video deletion functions ------------------
 
 // Loop through all files
 // If both files have all equal parameters, except name and path.
@@ -1351,7 +1313,6 @@ void Comparison::on_identicalFilesAutoTrash_clicked()
                 // Check if params are equal and perform deletion, then go to next
                 if (qAbs(_videos[_leftVideo]->size - _videos[_rightVideo]->size) > FILE_SIZE_BYTES_DIFF_STILL_EQUALS)
                     continue;
-                // TODO mklemewmqwhoi13u18134tih2g
                 if (_videos[_leftVideo]->modified != _videos[_rightVideo]->modified)
                     continue;
                 if (_videos[_leftVideo]->duration != _videos[_rightVideo]->duration)
@@ -1707,9 +1668,6 @@ int Comparison::whichFilenameContainsTheOther(QString leftFileNamepath, QString 
 
     return containedStatus;
 }
-
-// ------------------ End of : Automatic video deletion functions ------------------
-// ---------------------------------------------------------------------------------
 
 void Comparison::displayApplePhotosAlbumDeletionMessage()
 {

@@ -35,6 +35,7 @@ class TestAutoDelete : public QObject
     QString samplesDirPath() const;
     QString matchingFixturePath(const QString& fileName) const;
     void acceptMessageBoxesDuring(const int expectedMessageBoxCount, const std::function<void()>& action) const;
+    void checkPaddedCopy(const QString& copyName, bool rotated) const;
     void runAutoDeleteBySize(const bool keepBiggest) const;
 };
 
@@ -184,13 +185,23 @@ void TestAutoDelete::test_matchingFeaturePairs()
 
 void TestAutoDelete::test_keepBiggestMovesLetterboxedCopy()
 {
+    checkPaddedCopy(QStringLiteral("a-letterbox.mp4"), false);
+}
+
+void TestAutoDelete::test_keepBiggestMovesRotatedCopyWithResolutionCheck()
+{
+    // A quarter turn swaps the dimensions. Keep the resolution check enabled to exercise that comparison.
+    checkPaddedCopy(QStringLiteral("a-rot90.mp4"), true);
+}
+
+void TestAutoDelete::checkPaddedCopy(const QString& copyName, bool rotated) const
+{
     const QString originalName = QStringLiteral("a-original.mp4");
-    const QString letterboxName = QStringLiteral("a-letterbox.mp4");
     const QString originalSource = matchingFixturePath(originalName);
-    const QString letterboxSource = matchingFixturePath(letterboxName);
+    const QString copySource = matchingFixturePath(copyName);
     QVERIFY2(QFileInfo::exists(originalSource), qPrintable(QStringLiteral("Video not found: %1").arg(originalSource)));
-    QVERIFY2(QFileInfo::exists(letterboxSource),
-             qPrintable(QStringLiteral("Video not found: %1").arg(letterboxSource)));
+    QVERIFY2(QFileInfo::exists(copySource),
+             qPrintable(QStringLiteral("Video not found: %1").arg(copySource)));
 
     QTemporaryDir testVideosDir;
     QVERIFY2(testVideosDir.isValid(), "Could not create temporary video folder");
@@ -198,13 +209,13 @@ void TestAutoDelete::test_keepBiggestMovesLetterboxedCopy()
     QVERIFY2(trashDir.isValid(), "Could not create temporary trash folder");
 
     const QString originalPath = testVideosDir.filePath(originalName);
-    const QString letterboxPath = testVideosDir.filePath(letterboxName);
+    const QString copyPath = testVideosDir.filePath(copyName);
     QVERIFY(QFile::copy(originalSource, originalPath));
-    QVERIFY(QFile::copy(letterboxSource, letterboxPath));
+    QVERIFY(QFile::copy(copySource, copyPath));
 
     // The auto-delete-by-size workflow intentionally ignores differences below 100 KiB. Appending
     // inert trailing bytes keeps the fixture's media content unchanged while making this UI rule testable.
-    QFile paddedCopy(letterboxPath);
+    QFile paddedCopy(copyPath);
     QVERIFY(paddedCopy.open(QIODevice::Append));
     QCOMPARE(paddedCopy.write(QByteArray(101 * 1024, '\0')), qint64(101 * 1024));
     paddedCopy.close();
@@ -218,6 +229,7 @@ void TestAutoDelete::test_keepBiggestMovesLetterboxedCopy()
     w._prefs.delMode = Prefs::CUSTOM_TRASH;
     w._prefs.customTrashFolder(QDir(trashDir.path()));
     w.on_thresholdSlider_valueChanged(90);
+    w.ui->detectRotatedCopiesCheckbox->setChecked(rotated);
     w._everyVideo = discoverVideos({testVideosDir.path()}, w._extensionList).videos;
     w.processVideos();
 
@@ -226,73 +238,16 @@ void TestAutoDelete::test_keepBiggestMovesLetterboxedCopy()
     Comparison comp(w._videoList, w._prefs, w.geometry());
     QCOMPARE(comp.reportMatchingVideos(), 1);
     comp.ui->disableDeleteConfirmationCheckbox->setChecked(true);
-    comp.ui->autoOnlySizeDontCheckResFpsCheckbox->setChecked(true);
+    if (rotated)
+        QVERIFY(!comp.ui->autoOnlySizeDontCheckResFpsCheckbox->isChecked());
+    else
+        comp.ui->autoOnlySizeDontCheckResFpsCheckbox->setChecked(true);
     QVERIFY(comp.ui->radioButton_onlySizeDiffers_keepBiggest->isChecked());
     acceptMessageBoxesDuring(2, [&comp] { comp.on_autoDelOnlySizeDiffersButton_clicked(); });
 
     QVERIFY2(!QFileInfo::exists(originalPath), qPrintable(QStringLiteral("Expected moved video: %1").arg(originalPath)));
-    QVERIFY2(QFileInfo::exists(letterboxPath),
-             qPrintable(QStringLiteral("Expected retained video: %1").arg(letterboxPath)));
-    QVERIFY2(QFileInfo::exists(trashDir.filePath(originalName)),
-             qPrintable(QStringLiteral("Expected video in trash: %1").arg(originalName)));
-
-    w.close();
-    QCoreApplication::processEvents();
-}
-
-// a-rot90.mp4 is a-original.mp4 physically rotated: 160x40 against 40x160. With rotation detection on they match,
-// and the resolution check must compare the rotated copy on its swapped dimensions instead of rejecting the pair.
-void TestAutoDelete::test_keepBiggestMovesRotatedCopyWithResolutionCheck()
-{
-    const QString originalName = QStringLiteral("a-original.mp4");
-    const QString rotatedName = QStringLiteral("a-rot90.mp4");
-    const QString originalSource = matchingFixturePath(originalName);
-    const QString rotatedSource = matchingFixturePath(rotatedName);
-    QVERIFY2(QFileInfo::exists(originalSource), qPrintable(QStringLiteral("Video not found: %1").arg(originalSource)));
-    QVERIFY2(QFileInfo::exists(rotatedSource), qPrintable(QStringLiteral("Video not found: %1").arg(rotatedSource)));
-
-    QTemporaryDir testVideosDir;
-    QVERIFY2(testVideosDir.isValid(), "Could not create temporary video folder");
-    QTemporaryDir trashDir;
-    QVERIFY2(trashDir.isValid(), "Could not create temporary trash folder");
-
-    const QString originalPath = testVideosDir.filePath(originalName);
-    const QString rotatedPath = testVideosDir.filePath(rotatedName);
-    QVERIFY(QFile::copy(originalSource, originalPath));
-    QVERIFY(QFile::copy(rotatedSource, rotatedPath));
-
-    // The fixtures differ by a few hundred bytes only; pad the rotated copy past the 100 KiB "still equal" margin.
-    QFile paddedCopy(rotatedPath);
-    QVERIFY(paddedCopy.open(QIODevice::Append));
-    QCOMPARE(paddedCopy.write(QByteArray(101 * 1024, '\0')), qint64(101 * 1024));
-    paddedCopy.close();
-
-    Prefs prefs;
-    Db::emptyAllDb(prefs);
-
-    MainWindow w;
-    w.show();
-    w._prefs.useCacheOption(Prefs::NO_CACHE);
-    w._prefs.delMode = Prefs::CUSTOM_TRASH;
-    w._prefs.customTrashFolder(QDir(trashDir.path()));
-    w.on_thresholdSlider_valueChanged(90);
-    w.ui->detectRotatedCopiesCheckbox->setChecked(true);
-    w._everyVideo = discoverVideos({testVideosDir.path()}, w._extensionList).videos;
-    w.processVideos();
-
-    QCOMPARE(w._everyVideo.count(), 2);
-    QCOMPARE(w._videoList.count(), 2);
-    Comparison comp(w._videoList, w._prefs, w.geometry());
-    QCOMPARE(comp.reportMatchingVideos(), 1);
-    comp.ui->disableDeleteConfirmationCheckbox->setChecked(true);
-    QVERIFY(!comp.ui->autoOnlySizeDontCheckResFpsCheckbox->isChecked());
-    QVERIFY(comp.ui->radioButton_onlySizeDiffers_keepBiggest->isChecked());
-    acceptMessageBoxesDuring(2, [&comp] { comp.on_autoDelOnlySizeDiffersButton_clicked(); });
-
-    QVERIFY2(!QFileInfo::exists(originalPath),
-             qPrintable(QStringLiteral("Expected moved video: %1").arg(originalPath)));
-    QVERIFY2(QFileInfo::exists(rotatedPath),
-             qPrintable(QStringLiteral("Expected retained video: %1").arg(rotatedPath)));
+    QVERIFY2(QFileInfo::exists(copyPath),
+             qPrintable(QStringLiteral("Expected retained video: %1").arg(copyPath)));
     QVERIFY2(QFileInfo::exists(trashDir.filePath(originalName)),
              qPrintable(QStringLiteral("Expected video in trash: %1").arg(originalName)));
 
