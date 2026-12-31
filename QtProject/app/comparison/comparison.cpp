@@ -85,9 +85,9 @@ Comparison::Comparison(const QVector<Video*>& videosParam, Prefs& prefsParam, co
     connect(ui->lockedFolderslistWidget, SIGNAL(customContextMenuRequested(QPoint)), this,
             SLOT(showLockedFolderContextMenu(QPoint)));
 
-    auto* removeLock = new QShortcut(QKeySequence(Qt::Key_Delete), ui->lockedFolderslistWidget);
-    removeLock->setContext(Qt::WidgetShortcut);
-    connect(removeLock, &QShortcut::activated, this, &Comparison::eraseLockedFolderItem);
+    auto* removeLockedFolderShortcut = new QShortcut(QKeySequence(Qt::Key_Delete), ui->lockedFolderslistWidget);
+    removeLockedFolderShortcut->setContext(Qt::WidgetShortcut);
+    connect(removeLockedFolderShortcut, &QShortcut::activated, this, &Comparison::eraseLockedFolderItem);
 
     //delete right, left, and go right, left shortcuts
     QShortcut* rightDelShortcut = new QShortcut(QKeySequence(QKeySequence::MoveToNextChar), ui->tabManual);
