@@ -193,13 +193,9 @@ class Comparison : public QDialog
         autoDeleteLoopthrough(AutoDeleteConfig(AUTO_DELETE_ONLY_TIMES_DIFF));
     }
 
-    void on_pushButton_importantFoldersAdd_clicked();
     void on_lockedFolderButton_clicked();
-    void showImportantFolderContextMenu(const QPoint&);
     void showLockedFolderContextMenu(const QPoint&);
-    void eraseImportantFolderItem();
     void eraseLockedFolderItem();
-    void clearImportantFolderList();
     void clearLockedFolderList();
 
     bool isFileInProtectedFolder(const QString filePathName) const;
