@@ -102,42 +102,9 @@ class Comparison : public QDialog
     void loadLockedFolderFromPrefs();
     void addLockedFolderToList(QString folderPath);
 
-    // --- \\
-    // --- auto deletion internal stuff
-    enum AUTO_DELETE_CONFIG : int {
-        AUTO_DELETE_ONLY_TIMES_DIFF
-    };
-
-    class AutoDeleteConfig;
-    class AutoDeleteUserSettings;
-
-    class AutoDeleteConfig
-    {
-      public:
-        AutoDeleteConfig(const AUTO_DELETE_CONFIG config) : _autoDelConfig(config) {};
-
-        QString getDeleteByText() const;
-
-        // Returns null if none should be deleted. matchRotation is the rotation the pair matched under, so a rotated
-        // copy is compared on its swapped resolution rather than rejected for having different raw dimensions.
-        const VideoMetadata* videoToDelete(const VideoMetadata*, const VideoMetadata*, const AutoDeleteUserSettings,
-                                           FingerprintRotation matchRotation) const;
-
-      private:
-        const AUTO_DELETE_CONFIG _autoDelConfig;
-    };
-
-    class AutoDeleteUserSettings
-    {
-      public:
-        AutoDeleteUserSettings(const bool trashEarlierIsChecked) : trashEarlierIsChecked(trashEarlierIsChecked) {};
-        const bool trashEarlierIsChecked;
-    };
-
-    void autoDeleteLoopthrough(const AutoDeleteConfig);
-
-    // -- end auto deletion internal stuff
-    // --- //
+    // A rotated match can have swapped dimensions. Equal timestamps leave both copies intact.
+    static const VideoMetadata* videoToDeleteByDate(const VideoMetadata& left, const VideoMetadata& right,
+                                                    bool trashEarlier, FingerprintRotation matchRotation);
 
   public slots:
     int reportMatchingVideos(); // returns number of matching videos found
@@ -188,10 +155,7 @@ class Comparison : public QDialog
     // auto delete methods
     void on_identicalFilesAutoTrash_clicked();
     void on_autoDelOnlySizeDiffersButton_clicked();
-    void on_pushButton_onlyTimeDiffersAutoTrash_clicked()
-    {
-        autoDeleteLoopthrough(AutoDeleteConfig(AUTO_DELETE_ONLY_TIMES_DIFF));
-    }
+    void on_pushButton_onlyTimeDiffersAutoTrash_clicked();
 
     void on_lockedFolderButton_clicked();
     void showLockedFolderContextMenu(const QPoint&);

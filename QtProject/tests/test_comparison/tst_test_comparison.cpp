@@ -103,46 +103,38 @@ void test_comparison::test_videoToDelete_OnlyTimeDiffs()
     meta1.modified = meta2.modified = meta1._fileCreateDate = meta2._fileCreateDate =
         QDateTime(QDate(2000, 1, 1), QTime(1, 0, 0));
 
-    Comparison::AutoDeleteConfig autoDelConf(Comparison::AUTO_DELETE_ONLY_TIMES_DIFF);
-    Comparison::AutoDeleteUserSettings userSet(false); // trash later video as is default
-
-    //check default case, all exact same so should not be covered in this auto mode
-    const VideoMetadata* vidToDeleteMetaPtr =
-        autoDelConf.videoToDelete(&meta1, &meta2, userSet, FingerprintRotation::none);
-    QVERIFY2(vidToDeleteMetaPtr == nullptr, "Vids date metadata same but auto date comparison said they're different");
+    const auto toDelete = [&](bool trashEarlier) {
+        return Comparison::videoToDeleteByDate(meta1, meta2, trashEarlier, FingerprintRotation::none);
+    };
+    QVERIFY(toDelete(false) == nullptr);
+    QVERIFY(toDelete(true) == nullptr);
 
     meta1._fileCreateDate = earlierDate;
     meta2._fileCreateDate = laterDate;
-    QVERIFY2(autoDelConf.videoToDelete(&meta1, &meta2, userSet, FingerprintRotation::none) == &meta2,
-             "Should have delete later creation date video but selected ealier");
+    QVERIFY(toDelete(false) == &meta2);
+    QVERIFY(toDelete(true) == &meta1);
 
     meta1._fileCreateDate = laterDate;
     meta2._fileCreateDate = earlierDate;
-    QVERIFY2(autoDelConf.videoToDelete(&meta1, &meta2, userSet, FingerprintRotation::none) == &meta1,
-             "Should have delete later creation date video but selected ealier");
+    QVERIFY(toDelete(false) == &meta1);
+    QVERIFY(toDelete(true) == &meta2);
 
-    meta1._fileCreateDate = refDate;
-    meta2._fileCreateDate = refDate;
+    meta1._fileCreateDate = meta2._fileCreateDate = refDate;
     meta1.modified = earlierDate;
     meta2.modified = laterDate;
-    QVERIFY2(autoDelConf.videoToDelete(&meta1, &meta2, userSet, FingerprintRotation::none) == &meta2,
-             "Should have delete later modified date video but selected ealier");
+    QVERIFY(toDelete(false) == &meta2);
+    QVERIFY(toDelete(true) == &meta1);
 
-    meta1._fileCreateDate = refDate;
-    meta2._fileCreateDate = refDate;
     meta1.modified = laterDate;
     meta2.modified = earlierDate;
-    QVERIFY2(autoDelConf.videoToDelete(&meta1, &meta2, userSet, FingerprintRotation::none) == &meta1,
-             "Should have delete later modified date video but selected ealier");
+    QVERIFY(toDelete(false) == &meta1);
+    QVERIFY(toDelete(true) == &meta2);
 
+    // Opposing timestamps make the creation-date priority observable.
     meta1._fileCreateDate = earlierDate;
     meta2._fileCreateDate = laterDate;
-    meta1.modified = laterDate;
-    meta2.modified = earlierDate;
-    QVERIFY2(autoDelConf.videoToDelete(&meta1, &meta2, userSet, FingerprintRotation::none) == &meta2,
-             "Later creation date should be deleted but instead later modified date or else was");
-
-    // TODO could add more interesting tests with small differences, and check more specifically the outcomes
+    QVERIFY(toDelete(false) == &meta2);
+    QVERIFY(toDelete(true) == &meta1);
 }
 
 // A 90/270 rotated copy has swapped width and height, so it is the same resolution only when the rotation the pair
@@ -163,22 +155,22 @@ void test_comparison::test_videoToDelete_RotatedCopyComparesSwappedResolution()
     meta2.width = 1080;
     meta2.height = 1920;
 
-    Comparison::AutoDeleteConfig autoDelConf(Comparison::AUTO_DELETE_ONLY_TIMES_DIFF);
-    Comparison::AutoDeleteUserSettings trashLater(false);
-
-    QVERIFY(autoDelConf.videoToDelete(&meta1, &meta2, trashLater, FingerprintRotation::none) == nullptr);
-    QVERIFY(autoDelConf.videoToDelete(&meta1, &meta2, trashLater, FingerprintRotation::rotated180) == nullptr);
-    QVERIFY(autoDelConf.videoToDelete(&meta1, &meta2, trashLater, FingerprintRotation::clockwise90) == &meta2);
-    QVERIFY(autoDelConf.videoToDelete(&meta1, &meta2, trashLater, FingerprintRotation::counterClockwise90) == &meta2);
+    const auto trashLater = [&](FingerprintRotation rotation) {
+        return Comparison::videoToDeleteByDate(meta1, meta2, false, rotation);
+    };
+    QVERIFY(trashLater(FingerprintRotation::none) == nullptr);
+    QVERIFY(trashLater(FingerprintRotation::rotated180) == nullptr);
+    QVERIFY(trashLater(FingerprintRotation::clockwise90) == &meta2);
+    QVERIFY(trashLater(FingerprintRotation::counterClockwise90) == &meta2);
 
     meta2.width = 1080;
     meta2.height = 1440;
-    QVERIFY(autoDelConf.videoToDelete(&meta1, &meta2, trashLater, FingerprintRotation::clockwise90) == nullptr);
+    QVERIFY(trashLater(FingerprintRotation::clockwise90) == nullptr);
 
     meta2.width = 1920;
     meta2.height = 1080;
-    QVERIFY(autoDelConf.videoToDelete(&meta1, &meta2, trashLater, FingerprintRotation::rotated180) == &meta2);
-    QVERIFY(autoDelConf.videoToDelete(&meta1, &meta2, trashLater, FingerprintRotation::clockwise90) == nullptr);
+    QVERIFY(trashLater(FingerprintRotation::rotated180) == &meta2);
+    QVERIFY(trashLater(FingerprintRotation::clockwise90) == nullptr);
 }
 
 #ifdef Q_OS_MACOS

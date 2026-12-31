@@ -119,7 +119,7 @@ Comparison::Comparison(const QVector<Video*>& videosParam, Prefs& prefsParam, co
 // - Identical files: on_identicalFilesAutoTrash_clicked() keeps a random one which is ok as they're identical
 // - Keep bigest: on_autoDelOnlySizeDiffersButton_clicked() keeps the biggest one which is ok as it's the point
 // - Keep by date:
-//     on_pushButton_onlyTimeDiffersAutoTrash_clicked/autoDeleteLoopthrough(AUTO_DELETE_ONLY_TIMES_DIFF)
+//     on_pushButton_onlyTimeDiffersAutoTrash_clicked
 //     keeps the earliest/latest one as selected by user
 void Comparison::initSortOrder()
 {
@@ -1552,10 +1552,7 @@ void Comparison::on_autoDelOnlySizeDiffersButton_clicked()
     on_nextVideo_clicked();
 }
 
-// For now only used for auto delete AUTO_DELETE_ONLY_TIMES_DIFF
-// TODO: refactor other auto delete modes to use this
-// AUTO_DELETE_ONLY_TIMES_DIFF Compatible regardless of sort order since it keeps the earliest/latest one as selected by user
-void Comparison::autoDeleteLoopthrough(const AutoDeleteConfig autoDelConfig)
+void Comparison::on_pushButton_onlyTimeDiffersAutoTrash_clicked()
 {
     // loop through all files
     // and maybe trash one each time depending on config
@@ -1591,10 +1588,9 @@ void Comparison::autoDeleteLoopthrough(const AutoDeleteConfig autoDelConfig)
                 const VideoMetadata leftVidMeta = Video::videoToMetadata(*_videos[_leftVideo]);
                 const VideoMetadata rightVidMeta = Video::videoToMetadata(*_videos[_rightVideo]);
 
-                const VideoMetadata* vidToDeleteMetaPtr = autoDelConfig.videoToDelete(
-                    &leftVidMeta, &rightVidMeta,
-                    AutoDeleteUserSettings(ui->radioButton_onlyTimeDiffers_trashEarlier->isChecked()), _matchRotation);
-                if (vidToDeleteMetaPtr == nullptr) // null means the videos don't match in the auto mode
+                const bool trashEarlier = ui->radioButton_onlyTimeDiffers_trashEarlier->isChecked();
+                const auto* toDelete = videoToDeleteByDate(leftVidMeta, rightVidMeta, trashEarlier, _matchRotation);
+                if (!toDelete)
                     continue;
 
                 // now we know videos are matched, we show them and the auto deletion goes through
@@ -1603,7 +1599,7 @@ void Comparison::autoDeleteLoopthrough(const AutoDeleteConfig autoDelConfig)
                 highlightBetterProperties();
                 updateUI();
 
-                if (vidToDeleteMetaPtr == &leftVidMeta) {
+                if (toDelete == &leftVidMeta) {
                     deleteVideo(_leftVideo, true);
                     if (this->_prefs.isVerbose())
                         emit sendStatusMessage(QString("Auto remove kept %1\n")
@@ -1619,11 +1615,9 @@ void Comparison::autoDeleteLoopthrough(const AutoDeleteConfig autoDelConfig)
                 // ask user if he wants to continue or stop the auto deletion, and maybe disable confirmations
                 if (!ui->disableDeleteConfirmationCheckbox->isChecked()) {
                     QMessageBox message;
-                    message.setWindowTitle(
-                        QString("Auto trash by %1 confirmation").arg(autoDelConfig.getDeleteByText()));
-                    message.setText(
-                        QString("Do you want to continue the auto deletion by %1, and maybe disable confirmations ?")
-                            .arg(autoDelConfig.getDeleteByText()));
+                    message.setWindowTitle(QStringLiteral("Auto trash by dates confirmation"));
+                    message.setText(QStringLiteral(
+                        "Do you want to continue the auto deletion by dates, and maybe disable confirmations ?"));
                     message.addButton(tr("Continue"), QMessageBox::AcceptRole);
                     QPushButton* stopButton = message.addButton(tr("Stop"), QMessageBox::RejectRole);
                     QPushButton* disableConfirmationsButton =
@@ -1639,7 +1633,7 @@ void Comparison::autoDeleteLoopthrough(const AutoDeleteConfig autoDelConfig)
 
                 // when left video was deleted, we need to break
                 // out of the inner for loop to go to the next left/reference video
-                if (vidToDeleteMetaPtr == &leftVidMeta)
+                if (toDelete == &leftVidMeta)
                     break;
             }
         }
@@ -1656,7 +1650,7 @@ void Comparison::autoDeleteLoopthrough(const AutoDeleteConfig autoDelConfig)
         _rightVideo = 0;
     }
     // display statistics of deletions
-    QMessageBox::information(this, QString("Auto trash by %1 complete").arg(autoDelConfig.getDeleteByText()),
+    QMessageBox::information(this, QStringLiteral("Auto trash by dates complete"),
                              QString("%1 dupplicate files were moved to trash, saving %2 of disk space !")
                                  .arg(_videosDeleted - initialDeletedNumber)
                                  .arg(readableFileSize(_spaceSaved - initialSpaceSaved)));
@@ -1666,65 +1660,32 @@ void Comparison::autoDeleteLoopthrough(const AutoDeleteConfig autoDelConfig)
     on_nextVideo_clicked();
 }
 
-const VideoMetadata* Comparison::AutoDeleteConfig::videoToDelete(const VideoMetadata* meta1, const VideoMetadata* meta2,
-                                                                 const AutoDeleteUserSettings userAutoDelConf,
-                                                                 const FingerprintRotation matchRotation) const
+const VideoMetadata* Comparison::videoToDeleteByDate(const VideoMetadata& left, const VideoMetadata& right,
+                                                     bool trashEarlier, FingerprintRotation matchRotation)
 {
-    if (_autoDelConfig == AUTO_DELETE_ONLY_TIMES_DIFF) {
-
-        if (qAbs(meta1->size - meta2->size) > FILE_SIZE_BYTES_DIFF_STILL_EQUALS)
-            return nullptr;
-        if (qAbs(meta1->duration - meta2->duration) > VIDEO_DURATION_STILL_EQUALS_MS)
-            return nullptr;
-        if (!sameResolutionUnderRotation(meta1->width, meta1->height, meta2->width, meta2->height, matchRotation))
-            return nullptr;
-        if (qAbs(meta1->bitrate - meta2->bitrate)
-            > BITRATE_DIFF_STILL_EQUAL_kbs) //leave some margin due to decoding error
-            return nullptr;
-        if (meta1->framerate != meta2->framerate)
-            return nullptr;
-        if (meta1->codec != meta2->codec)
-            return nullptr;
-        if (meta1->audio != meta2->audio)
-            return nullptr;
-        if (meta1->gpsCoordinates != meta2->gpsCoordinates)
-            return nullptr;
-
-        // check the dates and which is earlier
-        const VideoMetadata** earlierVideo;
-        if (meta1->_fileCreateDate < meta2->_fileCreateDate)
-            earlierVideo = &meta1;
-        else if (meta1->_fileCreateDate > meta2->_fileCreateDate)
-            earlierVideo = &meta2;
-        else if (meta1->modified < meta2->modified)
-            earlierVideo = &meta1;
-        else if (meta1->modified > meta2->modified)
-            earlierVideo = &meta2;
-        else
-            return nullptr; // all dates are equal
-
-        const VideoMetadata** laterVideo = &meta1;
-        if (earlierVideo == &meta1)
-            laterVideo = &meta2;
-
-        //tell to delete depending on user setting
-        if (userAutoDelConf.trashEarlierIsChecked)
-            return *earlierVideo;
-        else
-            return *laterVideo;
-    }
-    else
+    if (qAbs(left.size - right.size) > FILE_SIZE_BYTES_DIFF_STILL_EQUALS)
         return nullptr;
-}
+    if (qAbs(left.duration - right.duration) > VIDEO_DURATION_STILL_EQUALS_MS)
+        return nullptr;
+    if (!sameResolutionUnderRotation(left.width, left.height, right.width, right.height, matchRotation))
+        return nullptr;
+    if (qAbs(left.bitrate - right.bitrate) > BITRATE_DIFF_STILL_EQUAL_kbs)
+        return nullptr;
+    if (left.framerate != right.framerate)
+        return nullptr;
+    if (left.codec != right.codec)
+        return nullptr;
+    if (left.audio != right.audio)
+        return nullptr;
+    if (left.gpsCoordinates != right.gpsCoordinates)
+        return nullptr;
 
-QString Comparison::AutoDeleteConfig::getDeleteByText() const
-{
-    switch (_autoDelConfig) {
-    case AUTO_DELETE_ONLY_TIMES_DIFF:
-        return "dates";
-    default:
-        return "";
-    }
+    // Creation time takes priority regardless of the current sort order.
+    if (left._fileCreateDate != right._fileCreateDate)
+        return (left._fileCreateDate < right._fileCreateDate) == trashEarlier ? &left : &right;
+    if (left.modified != right.modified)
+        return (left.modified < right.modified) == trashEarlier ? &left : &right;
+    return nullptr;
 }
 
 int Comparison::whichFilenameContainsTheOther(QString leftFileNamepath, QString rightFileNamepath) const
